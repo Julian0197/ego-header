@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { SiteDataPanel } from '../src/ui/components/SiteDataPanel'
 import { HeaderEditor, type HeaderEditorHandle } from '../src/ui/components/HeaderEditor'
 import type { SpaceSummary } from '../src/shared/types'
+import { useEgoHeader } from '../src/ui/hooks/useEgoHeader'
 import { DEFAULT_PRESETS } from '../src/shared/constants'
 
 const container = document.createElement('div')
@@ -404,4 +405,125 @@ it('uses a keyboard-accessible dropdown and selects a different window with Ente
     })
   expect(onChange).toHaveBeenCalledWith('b')
   expect(button.getAttribute('aria-expanded')).toBe('false')
+})
+
+it('creates a named, empty group from the popup and preserves pending edits, filters and pause when switching back', async () => {
+  const { PopupApp } = await import('../src/ui/popup/PopupApp')
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { value: vi.fn(), configurable: true })
+  onTestFinished(() => {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+  })
+  const { headers, color, shortName } = DEFAULT_PRESETS[0]
+  const saved = [...DEFAULT_PRESETS]
+  const original = {
+    windowId: 5,
+    presetId: null,
+    paused: true,
+    headers,
+    color,
+    shortName,
+    filter: { mode: 'domains', domains: ['example.test'] },
+    responseHeaders: [{ id: 'resp', enabled: true, operation: 'set', name: 'x-example', value: 'test' }],
+  }
+  let binding = original
+  const sendMessage = vi.fn(async (m) => {
+    if (m.type === 'UPDATE_BINDING') binding = { ...binding, ...m.patch }
+    if (m.type === 'SAVE_PRESET') saved.push({ ...m.preset, updatedAt: 1 })
+    const snapshot = {
+      currentWindowId: 5,
+      presets: [...saved],
+      lastUndoByWindow: {},
+      spaces: [{ windowId: 5, tabs: [], binding }],
+    }
+    return { ok: true, data: m.type === 'UPDATE_BINDING' ? { snapshot } : snapshot }
+  })
+  vi.stubGlobal('chrome', {
+    runtime: { sendMessage, onMessage: { addListener: vi.fn(), removeListener: vi.fn() } },
+    tabs: { query: async () => [{ windowId: 5, id: 1 }] },
+  })
+  await act(async () => root.render(createElement(PopupApp)))
+  const click = async (el: Element | null) => act(async () => (el as HTMLElement).click())
+  const button = (label: string) =>
+    [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!
+  const create = () => container.querySelector('button[aria-label="新建组"]')
+  const picker = () => container.querySelector('[aria-label="切换 Header 组"]')
+  const fill = async (value: string) =>
+    act(() => {
+      const input = container.querySelector('input[aria-label="组名称"]')!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  expect(create()).toBeTruthy()
+  await click(create())
+  await click(button('取消'))
+  expect(saved).toHaveLength(2)
+  await act(() => editValue('latest'))
+  await click(create())
+  expect(button('创建并切换').disabled).toBe(true)
+  await fill('  回归  ')
+  await click(button('创建并切换'))
+  const group = saved.at(-1)!
+  expect(group).toMatchObject({ name: '回归', headers: [], responseHeaders: [], filter: { mode: 'all', domains: [] } })
+  expect(group).not.toHaveProperty('drafts')
+  expect(binding).toMatchObject({
+    presetId: group.id,
+    paused: true,
+    headers: [],
+    responseHeaders: [],
+    filter: { mode: 'all', domains: [] },
+  })
+  expect(picker()?.textContent).toBe('回归')
+  await click(picker())
+  const item = (text: string) =>
+    [...document.querySelectorAll('[role=option]')].find((o) => o.textContent?.includes(text))!
+  await click(item('新建组'))
+  await fill('回归')
+  await click(button('创建并切换'))
+  expect(container.querySelector('[role=alert]')?.textContent).toContain('已存在')
+  expect(saved).toHaveLength(3)
+  await click(button('取消'))
+  await click(picker())
+  await click(item('默认组'))
+  expect(binding).toMatchObject({ ...original, headers: [headers[0], { ...headers[1], value: 'latest' }] })
+})
+
+it('waits for the popup context and coalesces state broadcasts without dropping the final refresh', async () => {
+  let notify!: (message: { type: string }) => void
+  const reads: Array<(value: unknown) => void> = []
+  const sendMessage = vi.fn(() => new Promise((resolve) => reads.push(resolve)))
+  vi.stubGlobal('chrome', {
+    runtime: {
+      sendMessage,
+      onMessage: {
+        addListener: (fn: typeof notify) => {
+          notify = fn
+        },
+        removeListener: vi.fn(),
+      },
+    },
+  })
+  function Panel({ id }: { id: number | null }) {
+    const state = useEgoHeader(id === null ? null : { windowId: id })
+    return String(state.snapshot?.currentWindowId ?? '')
+  }
+  const render = (id: number | null) =>
+    act(async () => {
+      root.render(createElement(Panel, { id }))
+    })
+  await render(null)
+  expect(sendMessage).not.toHaveBeenCalled()
+  await render(1)
+  for (let i = 0; i < 12; i++) notify({ type: 'EGOHEADER_STATE_UPDATED' })
+  expect(sendMessage).toHaveBeenCalledTimes(1)
+  const answer = (idx: number, windowId: number) =>
+    act(async () => {
+      reads[idx]({ ok: true, data: { currentWindowId: windowId } })
+    })
+  await answer(0, 1)
+  expect(sendMessage).toHaveBeenCalledTimes(2)
+  await render(2)
+  await answer(2, 2)
+  await answer(1, 1)
+  expect(container.textContent).toBe('2')
+  expect(sendMessage).toHaveBeenCalledTimes(3)
 })

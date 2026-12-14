@@ -1,5 +1,5 @@
-import { isUserGroup } from '../labels'
-import { headerActions, headerStatus, currentGroup } from '../headerGroups'
+import { currentGroup, isUserGroup } from '../../shared/groups'
+import { headerActions, headerStatus } from '../headerGroups'
 import { GroupPicker, HeaderToggle } from '../components/HeaderControls'
 import { TrafficControls } from '../components/TrafficControls'
 import { WindowLabel } from '../components/WindowLabel'
@@ -25,7 +25,7 @@ export function PopupApp() {
       .finally(() => setContextReady(true))
   }, [])
 
-  const { snapshot, setSnapshot, loading, error } = useEgoHeader(contextReady ? hostContext : undefined)
+  const { snapshot, setSnapshot, loading, error } = useEgoHeader(contextReady ? hostContext : null)
   const [tab, setTab] = useState<'headers' | 'site'>('headers')
   const [selectedWindowId, setSelectedWindowId] = useState<number | null>(null)
   const [needsReloadHint, setNeedsReloadHint] = useState(false)
@@ -57,7 +57,7 @@ export function PopupApp() {
     await chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html?${params.toString()}`) })
   }
 
-  const { enabled, toggle, patchBinding, switchGroup } = headerActions(
+  const { enabled, toggle, patchBinding, switchGroup, createGroup } = headerActions(
     space,
     editor,
     (next) => {
@@ -100,6 +100,7 @@ export function PopupApp() {
   }
 
   const groups = snapshot.presets.filter(isUserGroup)
+  const group = currentGroup(binding, groups)
   const status = headerStatus(space)
   const canRestore = !binding && !!lastUndo?.prevBinding
 
@@ -169,9 +170,14 @@ export function PopupApp() {
           </button>
         </div>
         <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
-          {tab === 'headers' && groups.length > 0 && !canRestore && (
+          {tab === 'headers' && space && (
             <GroupPicker
+              key={space.windowId}
               groups={groups}
+              onCreate={async (name, color) => {
+                setSavingPreset(false)
+                await createGroup(name, color)
+              }}
               binding={binding}
               onChange={(id) => {
                 setSavingPreset(false)
@@ -218,6 +224,7 @@ export function PopupApp() {
               isAllDomains={!binding || binding.filter.mode === 'all' || !binding.filter.domains.length}
               onChange={(headers) => patchBinding({ headers })}
               onImport={() => void openDashboard('import')}
+              saveLabel={group ? '保存修改' : '保存为组'}
               onSavePreset={binding ? () => setSavingPreset((v) => !v) : undefined}
             />
             {savingPreset && binding && (
@@ -225,7 +232,7 @@ export function PopupApp() {
                 key={binding.windowId + ':' + binding.presetId}
                 binding={binding}
                 editor={editor}
-                preset={currentGroup(binding, groups)}
+                preset={group}
                 onSaved={(next, msg) => {
                   setSnapshot(next)
                   setSavingPreset(false)

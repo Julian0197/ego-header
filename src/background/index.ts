@@ -1,6 +1,7 @@
 import { compileSessionRules } from '../shared/compiler'
-import type { ExtensionSnapshot, RuntimeRequest, SpaceSummary } from '../shared/types'
-import { controlledOpenUrl } from './controlled-open'
+import type { AgentPolicy, ExtensionSnapshot, RuntimeRequest, SpaceBinding, SpaceSummary } from '../shared/types'
+import { controlledOpenUrl, openSpaceLink } from './controlled-open'
+import { onTabLoad, syncLinkHandlers } from './new-tab-links'
 import { NativeBridgeController } from './native-bridge'
 import {
   deleteCookieForTab,
@@ -73,6 +74,7 @@ function ruleSignature(rule: chrome.declarativeNetRequest.Rule) {
 }
 
 type Rule = chrome.declarativeNetRequest.Rule
+const windowRules = new Map<number, Rule[]>()
 
 function sameRules(expected: Rule[], actual: Rule[]) {
   const signatures = new Set(expected.map(ruleSignature))
@@ -80,21 +82,53 @@ function sameRules(expected: Rule[], actual: Rule[]) {
 }
 
 async function replaceRules(previous: Rule[], next: Rule[]) {
-  if (sameRules(next, previous)) return
+  const signatures = new Set(next.map(ruleSignature))
+  const unchanged = new Set(previous.filter((rule) => signatures.has(ruleSignature(rule))).map((r) => r.id))
+  const removed = previous.filter((r) => !unchanged.has(r.id))
+  const added = next.filter((r) => !unchanged.has(r.id))
+  if (!removed.length && !added.length) return
   const dnr = chrome.declarativeNetRequest
-  await dnr.updateSessionRules({ removeRuleIds: previous.map((r) => r.id), addRules: next })
+  await dnr.updateSessionRules({ removeRuleIds: removed.map((r) => r.id), addRules: added })
   try {
     const verified = await dnr.getSessionRules()
     if (!sameRules(next, verified)) throw new Error('浏览器规则回读不一致')
   } catch (err) {
-    await dnr.updateSessionRules({ removeRuleIds: next.map((r) => r.id), addRules: previous })
+    await dnr.updateSessionRules({ removeRuleIds: added.map((r) => r.id), addRules: removed })
     throw err
+  }
+}
+
+// Reconcile on lifecycle events and writes. A UI read only needs a retry if it
+// raced a tab change, storage was reset, or the previous sync failed.
+let syncedInputs = ''
+function syncKey(windows: chrome.windows.Window[], bindings: Record<number, SpaceBinding>) {
+  return JSON.stringify(
+    windows.map((w) => [w.id, w.id == null ? null : bindings[w.id]?.revision, w.tabs?.map((t) => t.id)])
+  )
+}
+
+const badges = new Map<number, string>()
+async function updateBadge(tabId: number, text: string, color?: string) {
+  const key = JSON.stringify([text, color])
+  if (badges.get(tabId) === key) return
+  try {
+    await chrome.action.setBadgeText({ tabId, text })
+    if (color) await chrome.action.setBadgeBackgroundColor({ tabId, color })
+    badges.set(tabId, key)
+  } catch {
+    // A closed tab or failed write must not leave a false cache hit.
+    badges.delete(tabId)
   }
 }
 
 export async function scheduleSync(change?: Parameters<SyncRules>[0]): Promise<SyncResult> {
   try {
-    const windows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] })
+    // Read the independent inputs together. New blank tabs can navigate immediately.
+    const [windows, bindings, existing] = await Promise.all([
+      chrome.windows.getAll({ populate: true, windowTypes: ['normal'] }),
+      getBindings(),
+      chrome.declarativeNetRequest.getSessionRules(),
+    ])
     const openWindowIds = new Set<number>()
     const tabsByWindow: Record<number, number[]> = {}
 
@@ -106,8 +140,6 @@ export async function scheduleSync(change?: Parameters<SyncRules>[0]): Promise<S
         .filter((id): id is number => typeof id === 'number' && id >= 0)
     }
 
-    if (!change) await pruneStaleWindows(openWindowIds)
-    const bindings = await getBindings()
     if (change) {
       if (!openWindowIds.has(change.windowId)) throw new Error('目标 Space 已关闭')
       if (change.binding) bindings[change.windowId] = change.binding
@@ -115,7 +147,6 @@ export async function scheduleSync(change?: Parameters<SyncRules>[0]): Promise<S
     }
     const compiled = compileSessionRules(bindings, tabsByWindow)
 
-    const existing = await chrome.declarativeNetRequest.getSessionRules()
     let installed = compiled.rules
     lastSyncError = null
     try {
@@ -133,41 +164,44 @@ export async function scheduleSync(change?: Parameters<SyncRules>[0]): Promise<S
     }
     const coveredIds = new Set(installed.flatMap((rule) => rule.condition.tabIds ?? []))
     lastCoveredTabsByWindow = {}
+    windowRules.clear()
     for (const id of openWindowIds) {
       lastCoveredTabsByWindow[id] = tabsByWindow[id].filter((tabId) => coveredIds.has(tabId))
+      const first = lastCoveredTabsByWindow[id][0]
+      if (
+        lastSyncError ||
+        !bindings[id] ||
+        bindings[id].paused ||
+        first == null ||
+        bindings[id].filter.rules?.some((r) => r.type === 'tab' && r.mode === 'include')
+      )
+        continue
+      // All compiled rules for one Space share the same tab list, including URL exclusions.
+      windowRules.set(
+        id,
+        installed.filter((r) => r.condition.tabIds?.includes(first))
+      )
     }
+    syncLinkHandlers(windows, windowRules)
 
-    // Update per-tab colorful badges across all normal windows
-    await Promise.all(
-      windows.flatMap((win) => {
-        if (typeof win.id !== 'number') return []
-        const binding = bindings[win.id]
-        const covered = new Set(lastCoveredTabsByWindow[win.id] || [])
-        return (win.tabs || [])
-          .filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === 'number')
-          .map(async (tab) => {
-            try {
-              if (!binding) {
-                await chrome.action.setBadgeText({ tabId: tab.id, text: '' })
-              } else if (binding.paused) {
-                await chrome.action.setBadgeText({ tabId: tab.id, text: '||' })
-                await chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: '#64748b' })
-              } else if (covered.has(tab.id)) {
-                await chrome.action.setBadgeText({
-                  tabId: tab.id,
-                  text: binding.shortName.replace(/[-_·\s]/g, '').slice(0, 4),
-                })
-                await chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: binding.color || '#0284c7' })
-              } else {
-                await chrome.action.setBadgeText({ tabId: tab.id, text: '!' })
-                await chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: '#d97706' })
-              }
-            } catch {
-              // Tab may have closed mid-update
-            }
-          })
-      })
-    )
+    if (!change) await pruneStaleWindows(openWindowIds)
+
+    const openTabs = new Set<number>()
+    const updates: Promise<void>[] = []
+    for (const id of openWindowIds) {
+      const binding = bindings[id]
+      const label = binding?.shortName.replace(/[-_·\s]/g, '').slice(0, 4)
+      for (const tabId of tabsByWindow[id]) {
+        openTabs.add(tabId)
+        if (!binding) updates.push(updateBadge(tabId, ''))
+        else if (binding.paused) updates.push(updateBadge(tabId, '||', '#64748b'))
+        else if (coveredIds.has(tabId)) updates.push(updateBadge(tabId, label, binding.color || '#0284c7'))
+        else updates.push(updateBadge(tabId, '!', '#d97706'))
+      }
+    }
+    for (const id of badges.keys()) if (!openTabs.has(id)) badges.delete(id)
+    await Promise.all(updates)
+    syncedInputs = syncKey(windows, bindings)
 
     return {
       ok: true,
@@ -186,27 +220,62 @@ export async function scheduleSync(change?: Parameters<SyncRules>[0]): Promise<S
   }
 }
 
-function queueSync() {
+// Start updating DNR before any window/storage reads. A full reconciliation below
+// verifies the result and handles cold starts, concurrent edits and moved tabs.
+async function includeNewTab(tab: chrome.tabs.Tab) {
+  const id = tab.id
+  const rules = windowRules.get(tab.windowId)
+  if (id == null || id < 0 || !rules?.length || rules[0].condition.tabIds?.includes(id)) return
+  const addRules = rules.map((r) => ({
+    ...r,
+    condition: { ...r.condition, tabIds: [...(r.condition.tabIds ?? []), id] },
+  }))
+  await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: rules.map((r) => r.id), addRules })
+}
+
+let pendingNewTab: chrome.tabs.Tab | undefined
+
+function queueSync(created?: chrome.tabs.Tab) {
+  // If another tab event (including a move) arrives before the queue drains,
+  // rely on the current window snapshot rather than an obsolete creation event.
+  pendingNewTab = syncQueued ? undefined : created
   if (syncQueued) return
   syncQueued = true
   void serialize(async () => {
     syncQueued = false
+    const tab = pendingNewTab
+    pendingNewTab = undefined
+    if (tab) await includeNewTab(tab).catch(() => windowRules.clear())
     await scheduleSync()
     broadcastStateChanged()
   })
 }
 
-async function buildSpaces(): Promise<SpaceSummary[]> {
+async function readSpaces({
+  policy,
+  windowId,
+  verify,
+}: { policy?: AgentPolicy; windowId?: number; verify?: boolean } = {}): Promise<{
+  spaces: SpaceSummary[]
+  agentPolicy: AgentPolicy
+}> {
   const [windows, bindings, agentPolicy, revisions, names] = await Promise.all([
-    chrome.windows.getAll({ populate: true, windowTypes: ['normal'] }),
+    windowId == null
+      ? chrome.windows.getAll({ populate: true, windowTypes: ['normal'] })
+      : chrome.windows.get(windowId, { populate: true, windowTypes: ['normal'] }).then((win) => [win]),
     getBindings(),
-    getAgentPolicy(),
+    policy ?? getAgentPolicy(),
     getRevisions(),
     getWindowNames(),
   ])
 
+  if (verify && (lastSyncError || syncedInputs !== syncKey(windows, bindings))) {
+    await scheduleSync()
+    return readSpaces()
+  }
+
   const allowedSet = new Set(agentPolicy.allowedWindowIds)
-  return windows
+  const spaces: SpaceSummary[] = windows
     .filter((w): w is chrome.windows.Window & { id: number } => typeof w.id === 'number')
     .map((win, index) => {
       const tabs = (win.tabs || [])
@@ -251,6 +320,7 @@ async function buildSpaces(): Promise<SpaceSummary[]> {
         lastError: lastSyncError,
       }
     })
+  return { spaces, agentPolicy }
 }
 
 function broadcastStateChanged(): void {
@@ -260,19 +330,17 @@ function broadcastStateChanged(): void {
 }
 
 const bridge = new NativeBridgeController({
-  getSpaces: buildSpaces,
+  getSpaces: async (policy, windowId) => (await readSpaces({ policy, windowId })).spaces,
   syncRules: scheduleSync,
   notifyUi: broadcastStateChanged,
 })
 
-async function buildSnapshot(windowId?: number, tabId?: number): Promise<ExtensionSnapshot> {
-  const [spaces, presets, agentPolicy, auditLog, undoMap, bridgeStatus] = await Promise.all([
-    buildSpaces(),
+async function buildSnapshot(windowId?: number, tabId?: number, verify = false): Promise<ExtensionSnapshot> {
+  const [{ spaces, agentPolicy }, presets, auditLog, undoMap] = await Promise.all([
+    readSpaces({ verify }),
     getPresets(),
-    getAgentPolicy(),
     getAuditLog(),
     getUndoMap(),
-    bridge.getStatus(),
   ])
 
   let resolvedWindowId = windowId ?? null
@@ -300,7 +368,7 @@ async function buildSnapshot(windowId?: number, tabId?: number): Promise<Extensi
     presets,
     agentPolicy,
     auditLog,
-    bridgeStatus,
+    bridgeStatus: bridge.getStatus(agentPolicy.enabled),
     lastUndoByWindow,
     syncError: lastSyncError,
   }
@@ -333,12 +401,13 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 // Tab & Window lifecycle listeners for automatic Space tracking
 chrome.tabs.onCreated.addListener(queueSync)
 chrome.tabs.onActivated?.addListener(broadcastStateChanged)
-chrome.tabs.onRemoved.addListener(queueSync)
-chrome.tabs.onAttached.addListener(queueSync)
-chrome.tabs.onDetached.addListener(queueSync)
-chrome.tabs.onReplaced.addListener(queueSync)
-chrome.windows.onRemoved.addListener(queueSync)
-chrome.tabs.onUpdated.addListener((_tabId, change) => {
+chrome.tabs.onRemoved.addListener(() => queueSync())
+chrome.tabs.onAttached.addListener(() => queueSync())
+chrome.tabs.onDetached.addListener(() => queueSync())
+chrome.tabs.onReplaced.addListener(() => queueSync())
+chrome.windows.onRemoved.addListener(() => queueSync())
+chrome.tabs.onUpdated.addListener((_tabId, change, tab) => {
+  if (change.status === 'loading' || change.status === 'complete') onTabLoad(tab)
   if (change.url || change.title) broadcastStateChanged()
 })
 
@@ -357,8 +426,7 @@ chrome.runtime.onStartup.addListener(() => {
 async function handleRequest(msg: RuntimeRequest): Promise<unknown> {
   switch (msg.type) {
     case 'GET_SNAPSHOT':
-      await scheduleSync()
-      return buildSnapshot(msg.windowId, msg.tabId)
+      return buildSnapshot(msg.windowId, msg.tabId, true)
 
     case 'RENAME_SPACE':
       await renameWindow(msg.windowId, msg.name)
@@ -475,8 +543,23 @@ async function handleRequest(msg: RuntimeRequest): Promise<unknown> {
   }
 }
 
-chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
   if (!message || typeof message !== 'object' || !('type' in message)) return false
+  // Never expose the popup/dashboard API (including storage and credentials) to content scripts.
+  if (message.type === 'OPEN_SPACE_LINK') {
+    serialize(async () => {
+      if (!sender.tab || !windowRules.has(sender.tab.windowId)) throw new Error('窗口未启用新标签规则')
+      await openSpaceLink(sender, message as { url?: unknown; active?: unknown }, scheduleSync)
+    }).then(
+      () => sendResponse({ ok: true }),
+      () => sendResponse({ ok: false })
+    )
+    return true
+  }
+  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith('chrome-extension://' + chrome.runtime.id + '/')) {
+    sendResponse({ ok: false })
+    return false
+  }
   const msg = message as RuntimeRequest
   if (String(msg.type).startsWith('EGOHEADER_')) return false
 

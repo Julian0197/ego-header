@@ -4,8 +4,12 @@ import { sendBridgeCommand } from './client.mjs'
 const TOOLS = [
   {
     name: 'ego_header_spaces',
-    description: '列出当前在线且已授权给 Agent 的 Ego Lite / Chrome Spaces、当前小流量 Header 配置及可用预设。',
-    inputSchema: { type: 'object', properties: {} },
+    description:
+      '先列出已授权的 Space。用 instancePid 和 windowId 定位目标，将 windowId 作为后续工具的 space，写入时带上 revision 作为 expectedRev。未授权窗口仅计数。',
+    inputSchema: {
+      type: 'object',
+      properties: { brief: { type: 'boolean', description: '只列出窗口、状态与勾选的白名单头名，省略值和其他配置。' } },
+    },
   },
   {
     name: 'ego_header_get',
@@ -19,20 +23,34 @@ const TOOLS = [
   },
   {
     name: 'ego_header_use',
-    description: '将指定 Space 切换到某个泳道预设，或传 "off" 解除绑定。仅影响该 Space，其他 Space 不变。',
+    description: '切换当前 Space 的 Header 组。off 会解除绑定，临时暂停请用 ego_header_pause。',
     inputSchema: {
       type: 'object',
       properties: {
         space: { type: 'string', description: 'Space 别名或 windowId' },
-        preset: { type: 'string', description: '预设名称、短名、ID，或 "off" 关闭' },
+        preset: { type: 'string', description: '组名、短名、ID、默认组，或 "off" 解除绑定' },
         expectedRev: { type: 'number', description: '可选：乐观锁版本号，防止并发覆盖' },
       },
       required: ['preset'],
     },
   },
   {
+    name: 'ego_header_pause',
+    description: '暂停或恢复指定 Space 的 Header，保留当前组、所有输入、勾选和 Filter。影响受保护规则时会拒绝。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        space: { type: 'string', description: 'Space 别名或 windowId' },
+        paused: { type: 'boolean', description: 'true 暂停，false 恢复' },
+        expectedRev: { type: 'integer', minimum: 0 },
+      },
+      required: ['paused'],
+    },
+  },
+  {
     name: 'ego_header_set',
-    description: '修改指定 Space 的一个或多个白名单小流量请求头（如 x-tt-env、x-use-ppe），自动实时下发 DNR 规则。',
+    description:
+      '一次设置并勾选多个白名单请求头。保留已有 Filter 和暂停状态。首次配置建议指定 domains。检查返回的 ruleState 和 coveredTabs。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -60,7 +78,7 @@ const TOOLS = [
   },
   {
     name: 'ego_header_unset',
-    description: '从指定 Space 移除一个或多个白名单请求头。',
+    description: '删除指定白名单请求头的所有同名行，含未勾选行。临时暂停请用 ego_header_pause。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -146,6 +164,27 @@ export async function handleMcpRequest(req, options = {}) {
     switch (name) {
       case 'ego_header_spaces':
         data = await sendBridgeCommand('spaces.list', {}, callOpts)
+        if (args.brief === true) {
+          data = {
+            instances: (data.instances ?? [data]).map((i) => ({
+              instancePid: i.instancePid,
+              browserName: i.browserName,
+              totalOpenSpaces: i.totalOpenSpaces,
+              authorizedSpaces: i.authorizedSpaces.map((s) => ({
+                windowId: s.windowId,
+                alias: s.alias,
+                focused: s.focused,
+                group: s.group,
+                revision: s.revision,
+                paused: s.paused,
+                ruleInstalled: s.ruleInstalled,
+                tabCount: s.tabCount,
+                coveredTabCount: s.coveredTabCount,
+                checkedHeaders: (s.headers ?? []).filter((h) => h.enabled).map((h) => h.name),
+              })),
+            })),
+          }
+        }
         break
       case 'ego_header_get':
         data = await sendBridgeCommand('headers.get', { space: args.space }, callOpts)
@@ -154,6 +193,13 @@ export async function handleMcpRequest(req, options = {}) {
         data = await sendBridgeCommand(
           'headers.use',
           { space: args.space, preset: args.preset, expectedRev: args.expectedRev },
+          callOpts
+        )
+        break
+      case 'ego_header_pause':
+        data = await sendBridgeCommand(
+          'headers.pause',
+          { space: args.space, paused: args.paused, expectedRev: args.expectedRev },
           callOpts
         )
         break
@@ -189,7 +235,7 @@ export async function handleMcpRequest(req, options = {}) {
     }
 
     return {
-      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+      content: [{ type: 'text', text: JSON.stringify(data) }],
     }
   }
   return null

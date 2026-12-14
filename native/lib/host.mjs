@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -15,6 +16,24 @@ export function getHostsDir() {
   return process.env.EGOHEADER_HOSTS_DIR || path.join(os.homedir(), '.ego-header', 'hosts')
 }
 
+// Ego Lite and Chrome can send the same UA. Inspect only our parent executable
+// once at startup and never forward process paths or command-line arguments.
+function browserName() {
+  if (process.platform !== 'darwin') return null
+  try {
+    const command = execFileSync('/bin/ps', ['-p', String(process.ppid), '-o', 'comm='], {
+      encoding: 'utf8',
+      timeout: 500,
+    })
+    const name = path.basename(command.trim()).toLowerCase()
+    if (name === 'ego lite') return 'Ego Lite'
+    if (name === 'google chrome' || name === 'google chrome for testing') return 'Chrome'
+  } catch {
+    // An instance PID still identifies this browser when ps isn't available.
+  }
+  return null
+}
+
 export function startNativeHost({ stdin = process.stdin, stdout = process.stdout, hostsDir = getHostsDir() } = {}) {
   fs.mkdirSync(hostsDir, { recursive: true, mode: 0o700 })
   const socketPath = path.join(hostsDir, `h-${process.pid}-${crypto.randomBytes(2).toString('hex')}.sock`)
@@ -24,6 +43,7 @@ export function startNativeHost({ stdin = process.stdin, stdout = process.stdout
     pid: process.pid,
     extensionId: null,
     browser: null,
+    browserName: browserName(),
     startedAt: Date.now(),
   }
 
@@ -98,6 +118,7 @@ export function startNativeHost({ stdin = process.stdin, stdout = process.stdout
           ...meta,
           extensionId: msg.extensionId || null,
           browser: msg.browser || null,
+          strictWindowId: msg.strictWindowId === true,
         }
         writeNativeMessage(stdout, { type: 'hello_ack', pid: process.pid, socketPath, mcpConfig: mcpConfig() })
         return

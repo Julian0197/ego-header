@@ -24,7 +24,7 @@ import type {
   StorageEntry,
 } from '../../shared/types'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
-import { spaceLabel } from '../labels'
+import { spaceLabel } from '../../shared/groups'
 import { ToastBanner } from './Primitives'
 
 type StoreTab = 'cookies' | 'local' | 'session'

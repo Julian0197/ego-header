@@ -15,6 +15,7 @@ export function HeaderEditor({
   onChange,
   onImport,
   onSavePreset,
+  saveLabel = '保存为组',
   compact = false,
   isAllDomains = false,
 }: {
@@ -23,6 +24,7 @@ export function HeaderEditor({
   onChange: (next: HeaderRow[]) => Promise<boolean>
   onImport?: () => void
   onSavePreset?: () => void
+  saveLabel?: string
   compact?: boolean
   isAllDomains?: boolean
 }) {
@@ -271,7 +273,7 @@ export function HeaderEditor({
                 onClick={onSavePreset}
                 title="保存到本机，在其他 Space 或重启后复用"
               >
-                <Save className="h-3.5 w-3.5" /> 保存为组
+                <Save className="h-3.5 w-3.5" /> {saveLabel}
               </button>
             )}
           </div>

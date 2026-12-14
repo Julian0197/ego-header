@@ -41,10 +41,11 @@ function getAllFlags(argv, name) {
 function printHelp() {
   console.log(`EgoHeader CLI — ModHeader for Ego Lite
 
-Usage (浏览器命令可附加 --instance <PID> 指定实例):
+Usage (可用 --instance <PID> 指定实例，set/unset/use/pause/resume 可用 --rev <版本号> 防止覆盖):
   ego-header spaces [--json]                              列出所有已授权的在线 Space
   ego-header get [--space <id|alias>] [--json]            查看指定 Space 的 Header 配置
-  ego-header use [--space <id|alias>] <preset|off>        切换泳道预设或关闭
+  ego-header use [--space <id|alias>] <preset|off>        切换组或解除绑定
+  ego-header pause|resume [--space <id|alias>]            暂停或恢复，保留输入与勾选
   ego-header set [--space <id|alias>] key=val [...]       设置一个或多个白名单 Header
   ego-header unset [--space <id|alias>] key [...]         移除一个或多个白名单 Header
   ego-header apply-file [--space <id|alias>] <file.json>  从声明式 JSON 文件应用配置
@@ -72,6 +73,8 @@ async function runCli(argv) {
   const space = getFlag(argv, '--space')
   const revRaw = getFlag(argv, '--rev')
   const expectedRev = revRaw !== undefined ? Number(revRaw) : undefined
+  if (argv.includes('--rev') && (!Number.isSafeInteger(expectedRev) || expectedRev < 0))
+    throw new Error('--rev 需要非负整数版本号')
   const domains = getAllFlags(argv, '--domain')
   const asJson = argv.includes('--json')
 
@@ -98,22 +101,30 @@ async function runCli(argv) {
         printOut(data)
         return
       }
-      const list = data.authorizedSpaces || []
-      if (list.length === 0) {
-        console.log('暂无已授权的 Space（请在 EgoHeader -> Agent 标签页勾选要授权的 Space）。')
-        return
-      }
-      for (const s of list) {
-        const hdrs = (s.headers || [])
-          .filter((h) => h.enabled)
-          .map((h) => `${h.name}=${h.value}`)
-          .join(', ')
+      for (const i of data.instances ?? [data]) {
+        const spaces = i.authorizedSpaces
         console.log(
-          `[${s.instancePid ?? data.instancePid}/${s.windowId}] ${s.alias} | ${s.paused ? 'PAUSED' : s.shortName || 'UNBOUND'} | rev=${s.revision} | tabs=${s.tabCount} | ${hdrs || '(no headers)'}`
+          `${i.browserName || '浏览器'} PID ${i.instancePid} · 已授权 ${spaces.length}/${i.totalOpenSpaces} 个 Space`
         )
+        for (const s of spaces) {
+          const state = s.paused ? '已暂停' : s.ruleInstalled ? '已安装' : '未安装规则'
+          const checked = (s.headers || [])
+            .filter((h) => h.enabled)
+            .map((h) => h.name)
+            .join(', ')
+          console.log(
+            `[${i.instancePid}/${s.windowId}] ${s.alias} | ${s.group || s.shortName || '默认组'} | ${state} | rev=${s.revision} | 覆盖 ${s.coveredTabCount}/${s.tabCount} | 勾选 ${checked || '无'}`
+          )
+        }
       }
+      if (!data.authorizedSpaces.length) console.log('请在 EgoHeader → Agent 勾选要授权的 Space。')
       return
     }
+
+    case 'pause':
+    case 'resume':
+      printOut(await sendBridgeCommand('headers.pause', { space, paused: cmd === 'pause', expectedRev }))
+      return
 
     case 'get': {
       const data = await sendBridgeCommand('headers.get', { space })
@@ -125,7 +136,7 @@ async function runCli(argv) {
       const preset =
         getFlag(argv, '--preset') ||
         argv.slice(1).find((a, i, arr) => !a.startsWith('-') && arr[i - 1] !== '--space' && arr[i - 1] !== '--rev')
-      if (!preset) throw new Error('请指定预设名称或 off，例如: ego-header use --space A "PPE · A"')
+      if (!preset) throw new Error('请指定组名或 off，例如 ego-header use --space 结算 回归组')
       const data = await sendBridgeCommand('headers.use', { space, preset, expectedRev })
       printOut(data)
       return

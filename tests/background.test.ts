@@ -34,12 +34,16 @@ const tabs = [tab(11, 1), tab(22, 2)]
 type Result = { ok: boolean; data: unknown; error?: string }
 let listener: (msg: RuntimeRequest, from: object, reply: (result: Result) => void) => void
 const request = async <T = ExtensionSnapshot>(msg: RuntimeRequest): Promise<T> => {
-  const res = await new Promise<Result>((resolve) => listener(msg, {}, resolve))
+  const res = await new Promise<Result>((resolve) =>
+    listener(msg, { id: 'fixture', url: 'chrome-extension://fixture/popup.html' }, resolve)
+  )
   if (!res.ok) throw new Error(res.error)
   return res.data as T
 }
 const patch = (windowId: number, patch: Partial<SpaceBinding>) => request({ type: 'UPDATE_BINDING', windowId, patch })
 const snapshot = () => request({ type: 'GET_SNAPSHOT' })
+let tabCreated: (created: ReturnType<typeof tab>) => void
+let tabAttached: () => void
 let rules: chrome.declarativeNetRequest.Rule[]
 let bridge: NativeBridgeController
 const agent = (cmd: string, params: Record<string, unknown> = {}) =>
@@ -90,9 +94,17 @@ beforeEach(async () => {
       },
       update: vi.fn(),
       onUpdated: event,
-      onCreated: event,
+      onCreated: {
+        addListener(fn: typeof tabCreated) {
+          tabCreated = fn
+        },
+      },
       onRemoved: event,
-      onAttached: event,
+      onAttached: {
+        addListener(fn: typeof tabAttached) {
+          tabAttached = fn
+        },
+      },
       onDetached: event,
       onReplaced: event,
     },
@@ -126,6 +138,7 @@ beforeEach(async () => {
       return initial.spaces.map((s) => ({
         ...s,
         name: names[s.windowId] || s.name,
+        customName: names[s.windowId],
         binding: bindings[s.windowId] || null,
       }))
     },
@@ -383,7 +396,7 @@ it('retains checked and unchecked rows in a window, and restores only saved pres
 })
 
 it('switches local Header edits without resetting the Space checkbox or leaking inactive rows', async () => {
-  const { switchGroupPatch } = await import('../src/ui/headerGroups')
+  const { switchGroupPatch } = await import('../src/shared/groups')
   const baseline = [header('x-private', 'hidden-draft-value'), { ...header('x-traffic-env'), enabled: false }]
   const all = { mode: 'all' as const, domains: [] }
   await patch(1, { headers: baseline, filter: all, paused: true })
@@ -445,4 +458,260 @@ it('keeps legacy restrictions intact and only enables a pending group on explici
   expect(rules).toHaveLength(0)
   await (await actions()).toggle(true)
   expect(rules[0].condition.requestDomains).toEqual(['a.test'])
+})
+
+function linkRequest(
+  input: object,
+  sender: object = { id: 'fixture', url: tabs[0].url, frameId: 0, tab: { ...tabs[0] } }
+) {
+  return new Promise<Result>((resolve) => listener(input as RuntimeRequest, sender, resolve))
+}
+const newLink = { type: 'OPEN_SPACE_LINK', url: 'https://a.test/start', active: false }
+
+it('opens a normal link only after the new tab is covered by its own window', async () => {
+  await patch(1, { filter: filter('a.test'), headers: [header('x-tt-env', 'a')] })
+  await patch(2, { filter: filter('a.test'), headers: [header('x-tt-env', 'b')] })
+  const create = vi.spyOn(chrome.tabs, 'create')
+  vi.mocked(chrome.tabs.update).mockImplementationOnce(async () => {
+    expect(rules.find((r) => r.id === 1)?.condition.tabIds).toEqual([11, 33])
+    expect(rules.find((r) => r.id === 2)?.condition.tabIds).toEqual([22])
+    return undefined
+  })
+  const res = await linkRequest({ ...newLink, windowId: 2 })
+  expect(res).toEqual({ ok: true })
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({ url: 'about:blank', windowId: 1, openerTabId: 11, active: false })
+  )
+  expect(chrome.tabs.update).toHaveBeenCalledWith(33, { url: newLink.url })
+  expect(chrome.tabs.update).toHaveBeenCalledTimes(1)
+})
+
+it('lets ordinary links outside a filter open without expanding the filter', async () => {
+  await patch(1, { headers: [header('x-tt-env')], filter: filter('api.test') })
+  expect((await linkRequest(newLink)).ok).toBe(true)
+  expect(chrome.tabs.update).toHaveBeenCalledWith(33, { url: newLink.url })
+  expect(rules[0].condition).toMatchObject({ tabIds: [11, 33], requestDomains: ['api.test'] })
+  await expect(request({ type: 'CONTROLLED_OPEN', windowId: 1, url: newLink.url })).rejects.toThrow()
+  expect(chrome.tabs.update).toHaveBeenCalledTimes(1)
+})
+
+it('does not navigate on a failed rule install or when the placeholder has moved', async () => {
+  await patch(1, { headers: [header('x-tt-env')], filter: filter('a.test') })
+  vi.mocked(chrome.declarativeNetRequest.updateSessionRules).mockRejectedValueOnce(new Error('rejected'))
+  expect((await linkRequest(newLink)).ok).toBe(false)
+  tabs.pop()
+  const getTab = chrome.tabs.get
+  vi.spyOn(chrome.tabs, 'get').mockImplementation(async (id) =>
+    id === 33 ? { ...(await getTab(id)), windowId: 2 } : getTab(id)
+  )
+  expect((await linkRequest(newLink)).ok).toBe(false)
+  expect(chrome.tabs.update).not.toHaveBeenCalled()
+})
+
+it('denies extension UI commands, foreign senders and unsafe URLs from web tabs', async () => {
+  await patch(1, { headers: [header('x-tt-env')], filter: filter('a.test') })
+  const create = vi.spyOn(chrome.tabs, 'create')
+  const source = { id: 'fixture', url: tabs[0].url, frameId: 0, tab: { ...tabs[0] } }
+  expect((await linkRequest({ type: 'GET_SNAPSHOT' })).ok).toBe(false)
+  expect((await linkRequest({ type: 'UPDATE_BINDING', windowId: 2, patch: { paused: true } })).ok).toBe(false)
+  expect((await linkRequest(newLink, { ...source, frameId: 1 })).ok).toBe(false)
+  expect((await linkRequest(newLink, { ...source, id: 'other' })).ok).toBe(false)
+  for (const url of ['file:///private', 'javascript:void(0)', 'https://user@a.test/', 'relative']) {
+    expect((await linkRequest({ ...newLink, url })).ok).toBe(false)
+  }
+  tabs[0].windowId = 2
+  expect((await linkRequest(newLink, source)).ok).toBe(false)
+  expect(create).not.toHaveBeenCalled()
+})
+
+it('extends only this window, including URL exceptions, then verifies against the browser', async () => {
+  await patch(1, {
+    headers: [header('x-tt-env', 'a')],
+    filter: { ...filter('a.test'), rules: [{ type: 'url', mode: 'exclude', value: '*/skip/*' }] },
+  })
+  await patch(2, { headers: [header('x-tt-env', 'b')], filter: filter('a.test') })
+  const update = vi.mocked(chrome.declarativeNetRequest.updateSessionRules)
+  update.mockClear()
+  const getAll = vi.spyOn(chrome.windows, 'getAll')
+  const newTab = tab(33, 1)
+  tabs.push(newTab)
+  tabCreated(newTab)
+  await snapshot()
+  expect(update.mock.invocationCallOrder[0]).toBeLessThan(getAll.mock.invocationCallOrder[0])
+  expect(update.mock.calls[0][0].removeRuleIds).toEqual([1, 2])
+  expect(update.mock.calls[0][0].addRules?.map((r) => r.action.type)).toEqual(['modifyHeaders', 'allow'])
+  expect(update).toHaveBeenCalledTimes(1)
+  expect(rules.map((r) => r.condition.tabIds)).toEqual([[22], [11, 33], [11, 33]])
+})
+
+it('never uses the first window when a new tab has already moved', async () => {
+  await patch(1, { headers: [header('x-tt-env', 'a')], filter: filter('a.test') })
+  await patch(2, { headers: [header('x-tt-env', 'b')], filter: filter('a.test') })
+  const update = vi.mocked(chrome.declarativeNetRequest.updateSessionRules)
+  update.mockClear()
+  tabCreated(tab(33, 1))
+  tabs.push(tab(33, 2))
+  tabAttached()
+  await snapshot()
+  expect(update).toHaveBeenCalledTimes(1)
+  expect(rules.map((r) => r.condition.tabIds)).toEqual([[11], [22, 33]])
+})
+
+it('does not intercept when paused or restricted to existing tabs', async () => {
+  const rows = [header('x-tt-env')]
+  await patch(1, {
+    headers: rows,
+    filter: { ...filter('a.test'), rules: [{ type: 'tab', mode: 'include', value: '11' }] },
+  })
+  const extra = tab(33, 1)
+  tabs.push(extra)
+  const update = vi.mocked(chrome.declarativeNetRequest.updateSessionRules)
+  update.mockClear()
+  tabCreated(extra)
+  await snapshot()
+  expect(update).not.toHaveBeenCalled()
+  expect((await linkRequest(newLink)).ok).toBe(false)
+  expect(read).not.toHaveBeenCalled()
+  await patch(1, { filter: filter('a.test') })
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({ target: { tabId: 11 }, args: [true] }))
+  await patch(1, { paused: true })
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({ target: { tabId: 11 }, args: [false] }))
+  expect((await linkRequest(newLink)).ok).toBe(false)
+  expect(chrome.tabs.update).not.toHaveBeenCalled()
+})
+
+it('reconciles after a rejected early rule update without dropping any constraints', async () => {
+  await patch(1, { headers: [header('x-tt-env')], filter: filter('a.test') })
+  const extra = tab(33, 1)
+  tabs.push(extra)
+  vi.mocked(chrome.declarativeNetRequest.updateSessionRules).mockRejectedValueOnce(new Error('rejected'))
+  tabCreated(extra)
+  await snapshot()
+  expect(rules).toHaveLength(1)
+  expect(rules[0].condition).toMatchObject({ tabIds: [11, 33], requestDomains: ['a.test'] })
+})
+
+it('reads stable snapshots without reconciling rules or repainting badges', async () => {
+  for (const id of [1, 2]) await patch(id, { filter: filter('a.test'), headers: [header('x-tt-env', String(id))] })
+  const get = vi.spyOn(chrome.declarativeNetRequest, 'getSessionRules')
+  const update = vi.mocked(chrome.declarativeNetRequest.updateSessionRules)
+  const windows = vi.spyOn(chrome.windows, 'getAll')
+  vi.clearAllMocks()
+  tabs[0].url = 'https://new.test/'
+  expect((await snapshot()).spaces[0].activeTabOrigin).toBe('https://new.test')
+  expect(windows).toHaveBeenCalledTimes(1)
+  expect(get).not.toHaveBeenCalled()
+  await patch(1, { headers: [header('x-tt-env', 'new')] })
+  expect(get).toHaveBeenCalledTimes(2)
+  expect(update).toHaveBeenCalledTimes(1)
+  expect(update.mock.calls[0][0]).toEqual({ removeRuleIds: [1], addRules: [expect.objectContaining({ id: 1 })] })
+  expect(chrome.action.setBadgeText).not.toHaveBeenCalled()
+  expect(chrome.action.setBadgeBackgroundColor).not.toHaveBeenCalled()
+  await patch(1, { paused: true })
+  expect(chrome.action.setBadgeText).toHaveBeenCalledTimes(1)
+  expect(chrome.action.setBadgeText).toHaveBeenCalledWith({ tabId: 11, text: '||' })
+  expect(rules.map((r) => r.condition.tabIds)).toEqual([[22]])
+})
+
+it('retries a failed badge and catches a missed tab move on the next read', async () => {
+  const badge = vi.mocked(chrome.action.setBadgeText)
+  badge.mockClear()
+  badge.mockRejectedValueOnce(new Error('temporary'))
+  await patch(1, { filter: filter('a.test'), headers: [header('x-use-ppe')] })
+  await patch(1, { headers: [header('x-use-ppe', '1')] })
+  expect(badge).toHaveBeenCalledTimes(2)
+  tabs[1].windowId = 1
+  await snapshot()
+  expect(rules[0].condition.tabIds).toEqual([11, 22])
+  expect(badge).toHaveBeenLastCalledWith({ tabId: 22, text: 'CUST' })
+})
+
+it('uses the same ID and group as the UI without listing samples or private windows', async () => {
+  await request({ type: 'RENAME_SPACE', windowId: 2, name: 'private' })
+  const list = await agent('spaces.list')
+  expect(list).toMatchObject({
+    totalOpenSpaces: 2,
+    authorizedSpaces: [{ alias: 'Space 1', windowId: 1, group: '默认组' }],
+    presets: [],
+  })
+  expect(JSON.stringify(list)).not.toContain('private')
+  await patch(1, { shortName: '2' })
+  await expect(agent('headers.get', { space: '2' })).rejects.toMatchObject({ code: 'NEEDS_USER_GRANT' })
+  await expect(agent('headers.get', { space: 'Space 1' })).resolves.toMatchObject({ windowId: 1 })
+})
+
+it('pauses and resumes with optimistic locking, without changing filters or row selection', async () => {
+  const headers = [header('x-use-ppe'), { ...header('x-tt-env'), enabled: false }]
+  await patch(1, { headers, filter: filter('a.test') })
+  await expect(agent('headers.pause', { paused: true, expectedRev: 1 })).resolves.toMatchObject({
+    revision: 2,
+    ruleState: 'paused',
+  })
+  expect(rules).toHaveLength(0)
+  await expect(agent('headers.pause', { paused: true, expectedRev: 2 })).resolves.toMatchObject({
+    revision: 2,
+    unchanged: true,
+  })
+  await expect(agent('headers.pause', { paused: false, expectedRev: 1 })).rejects.toMatchObject({
+    code: 'REVISION_CONFLICT',
+  })
+  await expect(agent('headers.pause', { paused: 'false' })).rejects.toThrow()
+  await expect(agent('headers.pause', { paused: false, expectedRev: 2 })).resolves.toMatchObject({
+    ruleState: 'installed',
+  })
+  expect((await getBindings())[1]).toMatchObject({ headers, filter: filter('a.test') })
+  expect(rules[0].action.requestHeaders?.map((r) => r.header)).toEqual(['x-use-ppe'])
+  await agent('undo')
+  expect(rules).toHaveLength(0)
+  await patch(1, { headers: [header('Cookie')] })
+  await expect(agent('headers.pause', { paused: false })).rejects.toThrow(/白名单/)
+  await patch(1, { headers: [], responseHeaders: [header('x-test')] })
+  await expect(agent('headers.pause', { paused: false })).rejects.toThrow()
+})
+
+it('agent set updates the winning row and unset removes duplicates without touching unrelated rows', async () => {
+  const headers = [
+    header('X-TT-Env', 'old'),
+    header('x-use-ppe', '1'),
+    header('x-tt-env', 'active'),
+    { ...header('x-tt-env', 'draft'), enabled: false },
+  ]
+  await patch(1, { headers, filter: filter('a.test') })
+  await agent('headers.set', { headers: [header('X-TT-ENV', 'next')] })
+  expect((await getBindings())[1].headers.map((h) => h.value)).toEqual(['old', '1', 'next', 'draft'])
+  expect(rules[0].action.requestHeaders?.[0].value).toBe('next')
+  await agent('headers.unset', { headers: [{ name: 'X-TT-env' }] })
+  expect((await getBindings())[1].headers).toEqual([headers[1]])
+  await agent('undo')
+  expect((await getBindings())[1].headers[3].enabled).toBe(false)
+})
+
+it('keeps Space drafts in both directions when the agent switches groups', async () => {
+  await patch(1, { headers: [header('x-tt-env', 'mine')], filter: filter('a.test'), paused: true })
+  await request({
+    type: 'SAVE_PRESET',
+    preset: {
+      name: '回归组',
+      color: '#000000',
+      shortName: 'QA',
+      filter: filter('b.test'),
+      headers: [header('x-tt-env', 'saved')],
+    },
+  })
+  await agent('headers.use', { preset: 'QA' })
+  await agent('headers.set', { headers: [header('x-tt-env', 'edited')] })
+  await agent('headers.use', { preset: '默认组' })
+  expect((await getBindings())[1]).toMatchObject({
+    paused: true,
+    filter: filter('a.test'),
+    headers: [{ value: 'mine' }],
+  })
+  await agent('headers.use', { preset: '回归组' })
+  expect((await getBindings())[1]).toMatchObject({
+    paused: true,
+    filter: filter('b.test'),
+    headers: [{ value: 'edited' }],
+  })
+  expect(JSON.stringify(await agent('spaces.list'))).not.toContain('mine')
+  expect(rules).toHaveLength(0)
 })

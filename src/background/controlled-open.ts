@@ -51,12 +51,39 @@ async function matchesNavigation(rules: chrome.declarativeNetRequest.Rule[], tab
   return !matched.some((r) => r.action.type === 'allow') && matched.some((r) => r.action.type === 'modifyHeaders')
 }
 
-export async function controlledOpenUrl(params: {
+type OpenParams = {
   windowId: number
   url: string
   active?: boolean
   syncRules: () => Promise<{ ok: boolean; error?: string; coveredTabsByWindow: Record<number, number[]> }>
-}): Promise<ControlledOpenResult> {
+}
+
+export async function openSpaceLink(
+  sender: chrome.runtime.MessageSender,
+  message: { url?: unknown; active?: unknown },
+  syncRules: OpenParams['syncRules']
+) {
+  const source = sender.tab
+  if (
+    sender.id !== chrome.runtime.id ||
+    sender.frameId !== 0 ||
+    source?.id == null ||
+    !/^https?:\/\//i.test(sender.url ?? '') ||
+    typeof message.url !== 'string' ||
+    !/^https?:\/\//i.test(message.url) ||
+    typeof message.active !== 'boolean'
+  )
+    throw new Error('无效的链接请求')
+  const current = await chrome.tabs.get(source.id)
+  if (current.windowId !== source.windowId || current.url !== sender.url) throw new Error('原标签页已变更')
+  await openNewTab({ windowId: current.windowId, url: message.url, active: message.active, syncRules }, source.id)
+}
+
+export function controlledOpenUrl(params: OpenParams) {
+  return openNewTab(params)
+}
+
+async function openNewTab(params: OpenParams, openerTabId?: number): Promise<ControlledOpenResult> {
   const targetUrl = normalizeHttpUrl(params.url)
 
   // Verify target window exists before creating placeholder tab
@@ -66,6 +93,7 @@ export async function controlledOpenUrl(params: {
   const tab = await chrome.tabs.create({
     windowId: params.windowId,
     url: 'about:blank',
+    ...(openerTabId == null ? {} : { openerTabId }),
     active: params.active !== false,
   })
   if (typeof tab.id !== 'number') {
@@ -79,13 +107,16 @@ export async function controlledOpenUrl(params: {
   }
 
   const { id: tabId } = tab
-  const parsedUrl = new URL(targetUrl)
-  const rules = await chrome.declarativeNetRequest.getSessionRules()
-  if (
-    !syncResult.coveredTabsByWindow[params.windowId]?.includes(tab.id) ||
-    !(await matchesNavigation(rules, tabId, parsedUrl))
-  ) {
-    throw new Error('页面未命中主文档规则，请检查域名、标签、GET 和资源过滤，已停止导航')
+  // A normal link must still open when Filter intentionally excludes its document.
+  // Only explicit controlled opens (menu, dashboard and Agent) require a match.
+  if (!syncResult.coveredTabsByWindow[params.windowId]?.includes(tabId)) {
+    throw new Error('规则未覆盖新标签页，已停止导航')
+  }
+  if (openerTabId == null) {
+    const rules = await chrome.declarativeNetRequest.getSessionRules()
+    if (!(await matchesNavigation(rules, tabId, new URL(targetUrl)))) {
+      throw new Error('页面未命中主文档规则，请检查域名、标签、GET 和资源过滤，已停止导航')
+    }
   }
   // 3. Re-verify tab still belongs to target window
   const freshTab = await chrome.tabs.get(tab.id)
@@ -93,7 +124,8 @@ export async function controlledOpenUrl(params: {
     throw new Error('占位标签页所属窗口已发生变化，已中止导航')
   }
 
-  // 4. Navigate to real URL now that DNR session rule is confirmed active
+  if ((freshTab.pendingUrl || freshTab.url) !== 'about:blank') throw new Error('新标签页已打开其他网址')
+  // 4. Navigate only after the browser has applied the Space rules.
   await chrome.tabs.update(tab.id, { url: targetUrl })
 
   return {

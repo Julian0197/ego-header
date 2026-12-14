@@ -50,8 +50,9 @@ x-tt-env: ppe_settle_a
 | 想做什么 | 操作 | 保留到什么时候 |
 | --- | --- | --- |
 | 临时停用某一条 | 取消该行的勾选 | 本次会话保留名称、值和勾选状态 |
-| 在同一窗口切换不同环境 | 点「保存为组」，命名后点「保存新组」。用下拉菜单切换默认组和已保存的组 | 切回时能看到该窗口本次会话中的修改 |
-| 在别的窗口复用，或重启后继续用 | 选择已保存的组。需要写回修改时，点「保存为组」并选择覆盖 | 已保存和导入的组留在当前浏览器的本地配置中 |
+| 从空白开始 | 点组名旁的「＋」或下拉菜单中的「新建组」，输入名称后点「创建并切换」。首次使用时直接点「＋ 新建组」 | 新组不复制原组的 Header、Filter 和 CSP，窗口的暂停状态保留 |
+| 在同一窗口切换环境 | 用下拉菜单切换默认组和已保存的组 | 切回时能看到该窗口本次会话中的修改 |
+| 在别的窗口复用，或重启后继续用 | 默认组点「保存为组」。已命名的组点「保存修改」→「更新当前组」，也可以换个名字另存 | 组名创建后即保存在本机。后续编辑需明确保存才会写入本地组 |
 | 改错了 | 点 ↶ 撤销当前窗口的上一步修改 | 仅在有可撤销记录时显示 |
 
 保存的组包含请求头、未勾选的行、响应头和过滤条件。**敏感值也会以明文保存**。重启浏览器或重载扩展前，先保存要复用的修改。之后需要重新选组、设置窗口别名并按需授权 Agent。
@@ -67,11 +68,15 @@ x-tt-env: ppe_settle_a
 - **更多条件**　支持 URL 正则（RE2）、资源类型和指定标签页。使用 URL 包含条件时，域名框只填主机名，端口和路径写入 URL 条件。标签页 ID 只在本次会话有效，保存为组前需移除标签页条件。
 - **响应头与 CSP**　先指定目标域名，再设置或移除响应头。CSP 每行填写一条指令，点「应用 CSP」后刷新。要撤销覆盖，点「恢复站点策略」并刷新。只在自己控制的测试站点使用。
 
-### 什么时候用「带规则开新页」
+### 新标签页如何继承 Header
 
-日常修改后刷新当前页即可。如果服务器根据**新标签页的第一次请求**决定进入哪个环境，普通新标签可能在规则装好前就发出请求。
+在已启用规则的 Space 里，直接点网页上新开标签的普通链接，或用 ⌘ / Ctrl 点击、鼠标中键点击。EgoHeader 会在原窗口建一个空白标签，等浏览器装好该窗口的规则再访问网址。匹配 Filter 的首次请求会带上 Header，排除的网址照常打开。整个过程不需要额外按钮，也不会自动刷新。若安装规则失败，会停止这次导航。
 
-这时在管理页 **Headers** 底部输入网址，点「带规则开新页」，也可以右键链接选择「用 EgoHeader 带规则打开链接」。扩展先创建空白标签，确认规则能覆盖该标签和页面请求后才访问网址。若只匹配 POST 或 Fetch / XHR，页面的 GET 请求不会命中，直接访问页面测试接口即可。
+这项处理适用于能运行扩展的 HTTP(S) 顶层页面上的普通链接。暂停 Header、限定到已有标签、下载、网页自行处理的点击和需要保留 opener 的链接等，继续由浏览器或网页处理。由扩展代开的新标签可能没有原页面的 Referer。
+
+按 ⌘ / Ctrl + T 新开标签时，扩展会尽早把新标签加入当前 Space。网页脚本调用 `window.open()`、浏览器原生菜单或其他应用直接打开网址时，首次请求仍可能早于规则安装。
+
+如果首次请求必须匹配规则，可右键链接选择「用 EgoHeader 带规则打开链接」，或在管理页 **Headers** 底部使用「带规则开新页」。这两个入口还会检查页面的 GET 请求是否匹配。只匹配 POST 或 Fetch / XHR 的规则不适用于页面本身，这时直接点普通链接测试接口即可。
 
 ## 迁移配置
 
@@ -115,13 +120,23 @@ EgoHeader 提供本机 CLI 和 MCP 服务。下面以 macOS 上的 Ego Lite 和 
 
 ### 可以这样和 Agent 说
 
+在弹窗用铅笔给常用窗口命名，例如「资金」。在管理页选中已授权的窗口，点 **Agent → 复制给 Agent**，粘贴到对话里就能检查这个窗口。复制内容只含本次连接和窗口的编号及只读指令。未命名的窗口沿用界面的 `Space <ID>`。
+
+> 用 EgoHeader 简要列出两个浏览器里已授权的 Space 和当前组。只列勾选的头名、是否暂停和规则覆盖的标签数，不要显示值。
+
+> 在 Ego Lite 的「资金」里一次设置 x-use-ppe=1 和 x-tt-env=ppe_fund_test。先核对窗口和版本，保留现有 Filter，改完读回确认。
+
+> 暂停「资金」的 Header，保留所有输入。稍后我说恢复时再启用。
+
 > 列出 EgoHeader 已授权的窗口，告诉我「结算联调」现在勾选了哪些请求头、匹配哪些域名。先不要改。
 
 > 只把「结算联调」的 x-tt-env 改成 ppe_settle_fix，保持其他请求头和 Filter 不变。改完读回配置，告诉我规则安装状态和覆盖的标签数。
 
 > 撤销你刚才对「结算联调」的修改，再核对一次。「回归对照」保持原样。
 
-两个浏览器有同名窗口时，先列出实例，再用 `instancePid` 和 `windowId` 明确目标。规则已安装只说明浏览器端完成了配置，实际进入哪个环境还需通过网络请求或服务端结果确认。
+调用 MCP 时，先用 `ego_header_spaces` 的 `brief: true` 查窗口，未授权的窗口只计入总数。随后把同一条记录的 `instancePid` 和 `windowId`（转为字符串，传入 `space`）交给 `ego_header_get` 或 `ego_header_set`，写入时用 `expectedRev` 传回读到的 `revision`。同名会拒绝操作，重连后重新获取实例号。
+
+规则已安装只说明浏览器端完成了配置，实际进入哪个环境还需通过网络请求或服务端结果确认。
 
 ### CLI 示例
 
@@ -134,6 +149,10 @@ node native/bin/ego-header.mjs get --space "结算联调"
 # 设置白名单请求头，显式指定页面和接口域名
 node native/bin/ego-header.mjs set --space "结算联调" x-use-ppe=1 x-tt-env=ppe_settle_fix \
   --domain finance.example.test --domain api.example.test
+
+# 暂停和恢复，保留当前组、输入、单行勾选及 Filter
+node native/bin/ego-header.mjs pause --space "结算联调"
+node native/bin/ego-header.mjs resume --space "结算联调"
 
 # 检查新标签的规则后访问页面，读取脱敏站点摘要
 node native/bin/ego-header.mjs open --space "结算联调" https://finance.example.test/settlement --active
@@ -148,20 +167,24 @@ node native/bin/ego-header.mjs apply-file --space "结算联调" ./egoheader.jso
 node native/bin/ego-header.mjs get --instance 12345 --space 56789
 ```
 
-`spaces` 会列出 `[PID/windowId]`。`apply-file` 要求文件只含一组可完整应用的规则。**`use off` 会解除当前绑定。** 想暂停并保留当前输入，请在弹窗取消勾选「启用 Header」。
+`spaces` 会列出 `[PID/windowId]`。`apply-file` 要求文件只含一组可完整应用的规则。**`use off` 会解除当前绑定。** 临时停用请用 `pause`，或在弹窗取消勾选「启用 Header」。`use` 切组会保留此窗口各组的临时修改和暂停状态，传入「默认组」可切回。
+
+- `set` 一次可改多个头。同名多行时会修改最后一条勾选的行，全部未勾选时会启用最后一条。`unset` 删除全部同名行，包含未勾选的备选值。
+- 已有配置时，省略域名会保留原 Filter。首次由 Agent 配置时默认限当前网页域名。没有可识别的网页或规则状态是 `pending` 时，请核对 Filter 和勾选项，按需显式传入 `--domain` 或 `domains`。
 
 <details>
-<summary>全部 8 个 MCP 工具与参数</summary>
+<summary>全部 9 个 MCP 工具与参数</summary>
 
 所有工具都接受可选的 `instancePid`。`space` 可以传窗口别名或窗口 ID，只有一个授权窗口时可以省略。
 
 | 工具 | 用途 | 其他参数 |
 | --- | --- | --- |
-| `ego_header_spaces` | 列出已授权窗口、白名单请求头和可用组 | 无 |
+| `ego_header_spaces` | 列出已授权窗口、白名单请求头和可用组。简版省略值和详细配置 | `brief?` |
 | `ego_header_get` | 读取配置、`revision` 与规则安装状态 | `space?` |
 | `ego_header_use` | 切换到指定组，传 `off` 解除绑定 | `preset`, `space?`, `expectedRev?` |
 | `ego_header_set` | 设置白名单请求头，可指定域名 | `headers`, `domains?`, `space?`, `expectedRev?` |
-| `ego_header_unset` | 移除白名单请求头 | `names`, `space?`, `expectedRev?` |
+| `ego_header_pause` | 暂停或恢复，保留配置 | `paused`, `space?`, `expectedRev?` |
+| `ego_header_unset` | 移除所有同名白名单请求头 | `names`, `space?`, `expectedRev?` |
 | `ego_header_open` | 确认规则匹配后打开网址 | `url`, `active?`, `space?` |
 | `ego_header_undo` | 撤销该窗口最近一次可撤销的 Agent 修改 | `undoId?`, `space?` |
 | `ego_header_site_summary` | 查看 Cookie 属性、Storage 键名和大小，不返回原始值 | `tabId?`, `space?` |

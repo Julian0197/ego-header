@@ -3,7 +3,7 @@ import { Pencil } from 'lucide-react'
 import { useState } from 'react'
 import type { SpaceSummary, ExtensionSnapshot } from '../../shared/types'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
-import { spaceLabel } from '../labels'
+import { spaceLabel } from '../../shared/groups'
 
 export function WindowLabel({
   space,

@@ -42,25 +42,73 @@ function querySocket(socketPath, payload, timeoutMs = 15_000) {
 export async function discoverLiveHosts(hostsDir = getHostsDir()) {
   if (!fs.existsSync(hostsDir)) return []
   const files = fs.readdirSync(hostsDir).filter((f) => f.endsWith('.sock'))
-  const live = []
-
-  for (const file of files) {
-    const full = path.join(hostsDir, file)
-    try {
-      const res = await querySocket(full, { type: 'meta' }, 1500)
-      if (res?.ok) {
-        live.push({ socketPath: full, meta: res.data })
-      }
-    } catch {
-      // Prune stale socket from a crashed/closed browser instance
+  const hosts = await Promise.all(
+    files.map(async (file) => {
+      const socketPath = path.join(hostsDir, file)
       try {
-        fs.unlinkSync(full)
-      } catch {
-        // ignore
+        const res = await querySocket(socketPath, { type: 'meta' }, 1500)
+        return res?.ok ? { socketPath, meta: res.data } : null
+      } catch (err) {
+        // Never unlink a live but slow instance or assume a name is unique on timeout.
+        if (err.code !== 'ECONNREFUSED' && err.code !== 'ENOENT') throw err
+        fs.rmSync(socketPath, { force: true })
+        return null
       }
-    }
+    })
+  )
+  return hosts.filter(Boolean)
+}
+
+async function listInstance(host, actor) {
+  const result = await querySocket(host.socketPath, { type: 'command', actor, cmd: 'spaces.list', params: {} })
+  if (!result.ok) {
+    if (['NEEDS_USER_GRANT', 'AGENT_DISABLED'].includes(result.code)) return null
+    throw Object.assign(new Error(result.error), { code: result.code })
   }
-  return live
+  return {
+    ...result.data,
+    instancePid: host.meta.pid,
+    browser: host.meta.browser,
+    browserName: host.meta.browserName ?? null,
+  }
+}
+
+async function resolveSpace(hosts, actor, space, instancePid) {
+  const q = String(space ?? '')
+    .trim()
+    .toLowerCase()
+  const numeric = /^\d+$/.test(q)
+  // Only newer workers guarantee strict numeric lookup, including closed windows.
+  if (
+    instancePid !== undefined &&
+    hosts.length === 1 &&
+    hosts[0].meta.strictWindowId &&
+    numeric &&
+    Number.isSafeInteger(Number(q))
+  ) {
+    return { host: hosts[0], windowId: Number(q) }
+  }
+  const matches = (
+    await Promise.all(
+      hosts.map(async (host) => {
+        const data = await listInstance(host, actor)
+        return (data?.authorizedSpaces ?? [])
+          .filter(
+            (s) =>
+              !q ||
+              (numeric ? String(s.windowId) === q : [s.alias, s.shortName].some((name) => name?.toLowerCase() === q))
+          )
+          .map((s) => ({ host, windowId: s.windowId }))
+      })
+    )
+  ).flat()
+  if (!matches.length)
+    throw Object.assign(new Error('未找到已授权的目标 Space，请在 EgoHeader 的 Agent 页勾选目标窗口'), {
+      code: 'NEEDS_USER_GRANT',
+    })
+  if (matches.length !== 1)
+    throw Object.assign(new Error('目标不唯一，请用实例 PID 和 windowId 指定目标'), { code: 'AMBIGUOUS_SPACE' })
+  return matches[0]
 }
 
 export async function sendBridgeCommand(cmd, params = {}, options = {}) {
@@ -83,20 +131,11 @@ export async function sendBridgeCommand(cmd, params = {}, options = {}) {
 
   // For spaces.list, aggregate across all connected browser instances
   if (cmd === 'spaces.list') {
-    const results = []
-    for (const h of hosts) {
-      const res = await querySocket(h.socketPath, { type: 'command', actor, cmd, params })
-      if (res.ok) {
-        results.push({
-          instancePid: h.meta?.pid,
-          browser: h.meta?.browser,
-          ...res.data,
-        })
-      }
-    }
+    const results = (await Promise.all(hosts.map((h) => listInstance(h, actor)))).filter(Boolean)
     if (results.length === 1) return results[0]
     return {
       instances: results,
+      totalOpenSpaces: results.reduce((sum, r) => sum + (r.totalOpenSpaces ?? 0), 0),
       authorizedSpaces: results.flatMap((r) =>
         (r.authorizedSpaces || []).map((s) => ({ ...s, instancePid: r.instancePid }))
       ),
@@ -105,28 +144,7 @@ export async function sendBridgeCommand(cmd, params = {}, options = {}) {
     }
   }
 
-  // Resolve using read-only calls. Never probe an instance with a mutation.
-  const q = String(params.space ?? '')
-    .trim()
-    .toLowerCase()
-  const matches = []
-  for (const host of hosts) {
-    const result = await querySocket(host.socketPath, { type: 'command', actor, cmd: 'spaces.list', params: {} })
-    if (!result.ok) {
-      if (['NEEDS_USER_GRANT', 'AGENT_DISABLED'].includes(result.code)) continue
-      throw Object.assign(new Error(result.error), { code: result.code })
-    }
-    for (const space of result.data.authorizedSpaces) {
-      const match = /^\d+$/.test(q)
-        ? String(space.windowId) === q
-        : [space.alias, space.shortName].some((name) => name?.toLowerCase() === q)
-      if (!q || match) matches.push({ host, windowId: space.windowId })
-    }
-  }
-  if (!matches.length) throw Object.assign(new Error('未找到已授权的目标 Space'), { code: 'NEEDS_USER_GRANT' })
-  if (matches.length !== 1)
-    throw Object.assign(new Error('目标不唯一，请用实例 PID 和 windowId 指定目标'), { code: 'AMBIGUOUS_SPACE' })
-  const [{ host, windowId }] = matches
+  const { host, windowId } = await resolveSpace(hosts, actor, params.space, options.instancePid)
   const lastRes = await querySocket(host.socketPath, {
     type: 'command',
     actor,

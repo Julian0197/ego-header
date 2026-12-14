@@ -1,12 +1,13 @@
 import { isSensitiveHeaderName, validateHeaderRow } from '../shared/compiler'
 import { NATIVE_HOST_NAME, makeId } from '../shared/constants'
+import { currentGroup, isUserGroup, spaceLabel, switchGroupPatch } from '../shared/groups'
 import { parseImportJson } from '../shared/import-export'
 import { redactSiteSummaryForAgent } from '../shared/storage-utils'
-import type { BridgeStatus, SpaceSummary } from '../shared/types'
+import type { AgentPolicy, BridgeStatus, SpaceSummary } from '../shared/types'
 import { allowedDomain, allowedHeader } from './policy'
 import { controlledOpenUrl, normalizeHttpUrl } from './controlled-open'
 import { readSiteData } from './site-data'
-import { appendAudit, changeSpace, serialize, type SyncRules, getAgentPolicy, getBindings, getPresets } from './state'
+import { appendAudit, changeSpace, serialize, type SyncRules, getAgentPolicy, getPresets } from './state'
 
 export interface NativeCommandEnvelope {
   id: string
@@ -16,7 +17,7 @@ export interface NativeCommandEnvelope {
 }
 
 export interface BridgeCallbacks {
-  getSpaces: () => Promise<SpaceSummary[]>
+  getSpaces: (policy: AgentPolicy, windowId?: number) => Promise<SpaceSummary[]>
   syncRules: SyncRules
   notifyUi: () => void
 }
@@ -36,10 +37,9 @@ export class NativeBridgeController {
     this.callbacks = callbacks
   }
 
-  async getStatus(): Promise<BridgeStatus> {
-    const policy = await getAgentPolicy()
+  getStatus(enabled: boolean): BridgeStatus {
     return {
-      enabled: policy.enabled,
+      enabled,
       connected: this.connected,
       mcpConfig: this.connected ? this.mcpConfig : null,
       instancePid: this.connected ? this.instancePid : null,
@@ -76,12 +76,11 @@ export class NativeBridgeController {
     this.connected = false
   }
 
-  async reconnect(): Promise<BridgeStatus> {
+  async reconnect(): Promise<void> {
     this.disconnect()
     this.lastError = null
     this.backoffMs = 2000
     await this.ensureConnection()
-    return this.getStatus()
   }
 
   private connectNow(): void {
@@ -108,6 +107,7 @@ export class NativeBridgeController {
         type: 'hello',
         extensionId: chrome.runtime.id,
         browser: navigator.userAgent,
+        strictWindowId: true,
         ts: Date.now(),
       })
       this.callbacks.notifyUi()
@@ -186,8 +186,13 @@ export class NativeBridgeController {
     }
   }
 
-  private async resolveAuthorizedWindow(spaceQuery: unknown, allowedWindowIds: number[]): Promise<SpaceSummary> {
-    const spaces = await this.callbacks.getSpaces()
+  private async resolveAuthorizedWindow(spaceQuery: unknown, policy: AgentPolicy): Promise<SpaceSummary> {
+    const { allowedWindowIds } = policy
+    const q = String(spaceQuery ?? '').trim()
+    const id = /^\d+$/.test(q) ? Number(q) : undefined
+    if (id !== undefined && !allowedWindowIds.includes(id))
+      throw Object.assign(new Error('该 Space 未授权给 Agent'), { code: 'NEEDS_USER_GRANT' })
+    const spaces = await this.callbacks.getSpaces(policy, id)
     const authorized = spaces.filter((s) => allowedWindowIds.includes(s.windowId))
 
     if (authorized.length === 0) {
@@ -196,7 +201,6 @@ export class NativeBridgeController {
       throw e
     }
 
-    const q = String(spaceQuery ?? '').trim()
     if (!q) {
       if (authorized.length === 1) return authorized[0]
       const e = new Error('存在多个已授权 Space，请通过 --space 指定 windowId 或别名')
@@ -204,29 +208,19 @@ export class NativeBridgeController {
       throw e
     }
 
-    const asNum = Number(q)
-    const matches = authorized.filter(
-      (s) =>
-        (Number.isInteger(asNum) && s.windowId === asNum) ||
-        s.name.toLowerCase() === q.toLowerCase() ||
-        (s.binding?.shortName && s.binding.shortName.toLowerCase() === q.toLowerCase())
+    // A numeric ID must never fall back to an alias after a window closes.
+    const matches = authorized.filter((s) =>
+      id !== undefined
+        ? s.windowId === id
+        : [spaceLabel(s), s.binding?.shortName].some((name) => name?.toLowerCase() === q.toLowerCase())
     )
-    if (Number.isInteger(asNum)) {
-      const byId = authorized.find((s) => s.windowId === asNum)
-      if (byId) return byId
-    }
     if (matches.length > 1)
       throw Object.assign(new Error('Space 名称不唯一，请使用 windowId'), { code: 'AMBIGUOUS_SPACE' })
     if (matches.length === 1) return matches[0]
 
-    const existsUnauthorized = spaces.some(
-      (s) => (Number.isInteger(asNum) && s.windowId === asNum) || s.name.toLowerCase() === q.toLowerCase()
-    )
-    const e = new Error(
-      existsUnauthorized ? `Space "${q}" 未授权给 Agent，请在 EgoHeader UI 中勾选授权` : `未找到在线 Space "${q}"`
-    )
-    ;(e as { code?: string }).code = existsUnauthorized ? 'NEEDS_USER_GRANT' : 'TARGET_GONE'
-    throw e
+    throw Object.assign(new Error('目标 Space 未授权或已关闭，请在 EgoHeader 的 Agent 页核对'), {
+      code: 'NEEDS_USER_GRANT',
+    })
   }
 
   private assertHeaderAllowed(name: string, allowedHeaders: string[]): void {
@@ -259,44 +253,58 @@ export class NativeBridgeController {
     const actor = env.actor || 'cli'
 
     if (env.cmd === 'spaces.list') {
-      const [spaces, presets] = await Promise.all([this.callbacks.getSpaces(), getPresets()])
+      const [spaces, presets] = await Promise.all([this.callbacks.getSpaces(policy), getPresets()])
+      const groups = presets.filter(isUserGroup)
       const authorized = spaces
         .filter((s) => policy.allowedWindowIds.includes(s.windowId))
-        .map((s) => ({
-          windowId: s.windowId,
-          alias: s.name,
-          shortName: s.binding?.shortName || null,
-          presetId: s.binding?.presetId || null,
-          paused: s.binding?.paused ?? false,
-          revision: s.binding?.revision ?? s.revision,
-          tabCount: s.tabCount,
-          coveredTabCount: s.coveredTabCount,
-          ruleInstalled: s.ruleInstalled,
-          activeTabOrigin: s.activeTabOrigin,
-          headers: (s.binding?.headers || [])
-            .filter((h) => allowedHeader(h.name, policy))
-            .map((h) => ({ name: h.name, value: h.value, enabled: h.enabled, operation: h.operation })),
-          filter: s.binding?.filter || null,
-        }))
+        .map((s) => {
+          const group = currentGroup(s.binding, groups)
+          return {
+            windowId: s.windowId,
+            alias: spaceLabel(s),
+            focused: s.focused,
+            group: group?.name ?? '默认组',
+            shortName: s.binding?.shortName || null,
+            presetId: group?.id ?? null,
+            paused: s.binding?.paused ?? false,
+            revision: s.binding?.revision ?? s.revision,
+            tabCount: s.tabCount,
+            coveredTabCount: s.coveredTabCount,
+            ruleInstalled: s.ruleInstalled,
+            activeTabOrigin: s.activeTabOrigin,
+            headers: (s.binding?.headers || [])
+              .filter((h) => allowedHeader(h.name, policy))
+              .map((h) => ({ name: h.name, value: h.value, enabled: h.enabled, operation: h.operation })),
+            filter: s.binding?.filter || null,
+          }
+        })
       return {
         authorizedSpaces: authorized,
         totalOpenSpaces: spaces.length,
-        presets: presets.map((pr) => ({
+        presets: groups.map((pr) => ({
           id: pr.id,
           name: pr.name,
           shortName: pr.shortName,
           domains: pr.filter.mode === 'all' ? ['*'] : pr.filter.domains,
         })),
-        allowedHeaders: policy.allowedHeaders,
+        allowedHeaders: policy.allowedHeaders.filter((name) => allowedHeader(name, policy)),
       }
     }
 
+    const target = await this.resolveAuthorizedWindow(p.space, policy)
+    const current = target.binding
+    const rev = current?.revision ?? target.revision
+    if (p.expectedRev !== undefined && rev !== p.expectedRev) {
+      throw Object.assign(new Error(`版本冲突: 当前 revision=${rev}, 传入=${p.expectedRev}`), {
+        code: 'REVISION_CONFLICT',
+      })
+    }
+
     if (env.cmd === 'headers.get') {
-      const target = await this.resolveAuthorizedWindow(p.space, policy.allowedWindowIds)
       return {
         windowId: target.windowId,
-        alias: target.name,
-        revision: target.binding?.revision ?? target.revision,
+        alias: spaceLabel(target),
+        revision: rev,
         paused: target.binding?.paused ?? false,
         ruleInstalled: target.ruleInstalled,
         coveredTabCount: target.coveredTabCount,
@@ -310,56 +318,70 @@ export class NativeBridgeController {
       }
     }
 
-    if (env.cmd === 'headers.use') {
-      const target = await this.resolveAuthorizedWindow(p.space, policy.allowedWindowIds)
-      if (typeof p.expectedRev === 'number' && (target.binding?.revision ?? target.revision) !== p.expectedRev) {
-        const e = new Error(
-          `版本冲突: 当前 revision=${target.binding?.revision ?? target.revision}, 传入=${p.expectedRev}`
-        )
-        ;(e as { code?: string }).code = 'REVISION_CONFLICT'
-        throw e
-      }
-
-      const presetQuery = p.preset === null || p.preset === 'off' ? null : String(p.preset || '').trim()
-      let resolvedPresetId: string | null = null
-      if (presetQuery) {
-        const presets = await getPresets()
-        const found = presets.find(
-          (pr) =>
-            pr.id === presetQuery ||
-            pr.name.toLowerCase() === presetQuery.toLowerCase() ||
-            pr.shortName.toLowerCase() === presetQuery.toLowerCase()
-        )
-        if (!found) {
-          throw new Error(`未找到预设 "${presetQuery}"`)
+    if (env.cmd === 'headers.use' || env.cmd === 'headers.pause') {
+      const unchanged = () => ({
+        windowId: target.windowId,
+        revision: rev,
+        presetId: current?.presetId ?? null,
+        paused: current?.paused ?? false,
+        ruleState: !current ? 'off' : current.paused ? 'paused' : target.ruleInstalled ? 'installed' : 'pending',
+        coveredTabs: target.coveredTabCount,
+        unchanged: true,
+      })
+      let change: Parameters<typeof changeSpace>[1]
+      let summary: string
+      if (env.cmd === 'headers.pause') {
+        if (typeof p.paused !== 'boolean') throw new Error('请指定是否暂停')
+        if (!current) throw new Error('当前 Space 尚未配置 Header')
+        if (p.paused === current.paused) return unchanged()
+        summary = p.paused ? '暂停 Header' : '恢复 Header'
+        change = { patch: { paused: p.paused }, summary }
+      } else {
+        const query = String(p.preset ?? '').trim()
+        if (!query) throw new Error('请指定组名')
+        if (query === 'off') {
+          if (!current) return unchanged()
+          change = { presetId: null }
+          summary = '解除环境绑定'
+        } else {
+          const presets = await getPresets()
+          const byId = presets.find((pr) => pr.id === query)
+          const matches = byId
+            ? [byId]
+            : presets.filter((pr) => [pr.name, pr.shortName].some((n) => n.toLowerCase() === query.toLowerCase()))
+          if (matches.length > 1) throw new Error('组名不唯一，请使用组 ID')
+          const found = matches[0]
+          if (!found && query !== '默认组') throw new Error(`未找到组 "${query}"`)
+          const groups = presets.filter(isUserGroup)
+          // Keep explicit access to legacy samples, but never advertise them as saved groups.
+          if (found && !isUserGroup(found)) groups.push(found)
+          const patch = switchGroupPatch(current, groups, found?.id ?? null)
+          if (!patch) return unchanged()
+          summary = `切换到组 ${found?.name ?? '默认组'}`
+          change = { patch, summary }
         }
-        for (const h of found.headers) {
-          if (h.enabled) this.assertHeaderAllowed(h.name, policy.allowedHeaders)
-        }
-        resolvedPresetId = found.id
       }
-
       const { binding, undo, revision, ruleState, coveredTabs } = await changeSpace(
         target.windowId,
-        { presetId: resolvedPresetId },
+        change,
         'agent',
         this.callbacks.syncRules
       )
       await appendAudit({
         actor,
-        action: 'headers.use',
+        action: env.cmd,
         windowId: target.windowId,
-        spaceAlias: target.name,
-        summary: presetQuery ? `切换到预设 ${presetQuery}` : '解除环境绑定',
+        spaceAlias: spaceLabel(target),
+        summary,
         ok: true,
         undoId: undo.id,
       })
       this.callbacks.notifyUi()
-
       return {
         windowId: target.windowId,
         revision,
         presetId: binding?.presetId ?? null,
+        paused: binding?.paused ?? false,
         ruleState,
         coveredTabs,
         serverObservation: 'unknown',
@@ -368,29 +390,28 @@ export class NativeBridgeController {
     }
 
     if (env.cmd === 'headers.set' || env.cmd === 'headers.unset') {
-      const target = await this.resolveAuthorizedWindow(p.space, policy.allowedWindowIds)
-      const bindings = await getBindings()
-      const current = bindings[target.windowId]
-      if (typeof p.expectedRev === 'number' && (current?.revision ?? target.revision) !== p.expectedRev) {
-        const e = new Error(`版本冲突: 当前 revision=${current?.revision ?? target.revision}, 传入=${p.expectedRev}`)
-        ;(e as { code?: string }).code = 'REVISION_CONFLICT'
-        throw e
-      }
-
       const updates = Array.isArray(p.headers) ? (p.headers as Array<{ name: string; value?: string }>) : []
       if (updates.length === 0) throw new Error('未提供要修改的 Header')
 
-      const nextHeaders = [...(current?.headers || [])]
+      let nextHeaders = [...(current?.headers || [])]
       const changedNames: string[] = []
 
       for (const item of updates) {
         const name = String(item.name || '').trim()
         this.assertHeaderAllowed(name, policy.allowedHeaders)
+        const key = name.toLowerCase()
         if (env.cmd === 'headers.set') {
           const value = String(item.value ?? '')
           const check = validateHeaderRow({ name, value, operation: 'set' })
           if (!check.valid) throw new Error(check.reason)
-          const idx = nextHeaders.findIndex((h) => h.name.toLowerCase() === name.toLowerCase())
+          // Match the compiler's last-enabled-row precedence, preserving unchecked alternatives.
+          let idx = -1
+          for (let i = nextHeaders.length - 1; i >= 0; i--) {
+            const row = nextHeaders[i]
+            if (row.name.trim().toLowerCase() !== key) continue
+            if (idx < 0 || row.enabled) idx = i
+            if (row.enabled) break
+          }
           if (idx >= 0) {
             nextHeaders[idx] = { ...nextHeaders[idx], name, value, enabled: true, operation: 'set' }
           } else {
@@ -398,8 +419,7 @@ export class NativeBridgeController {
           }
           changedNames.push(`${name}=${value}`)
         } else {
-          const idx = nextHeaders.findIndex((h) => h.name.toLowerCase() === name.toLowerCase())
-          if (idx >= 0) nextHeaders.splice(idx, 1)
+          nextHeaders = nextHeaders.filter((h) => h.name.trim().toLowerCase() !== key)
           changedNames.push(`-${name}`)
         }
       }
@@ -408,8 +428,8 @@ export class NativeBridgeController {
       let nextFilter = current?.filter || { mode: 'domains' as const, domains: [] as string[] }
       if (Array.isArray(p.domains) && p.domains.length > 0) {
         nextFilter = { ...nextFilter, mode: 'domains', domains: p.domains.map(String) }
-      } else if (nextFilter.mode === 'domains' && nextFilter.domains.length === 0 && target.activeTabOrigin) {
-        // Convenience: auto-scope to active tab's host if Space had no domains yet
+      } else if (!current && env.cmd === 'headers.set' && target.activeTabOrigin) {
+        // Scope only a new binding to the active site. Preserve existing filters, even empty ones.
         try {
           nextFilter = { ...nextFilter, mode: 'domains', domains: [new URL(target.activeTabOrigin).hostname] }
         } catch {
@@ -430,7 +450,7 @@ export class NativeBridgeController {
         actor,
         action: env.cmd,
         windowId: target.windowId,
-        spaceAlias: target.name,
+        spaceAlias: spaceLabel(target),
         summary: changedNames.join(', '),
         ok: true,
         undoId: undo.id,
@@ -439,9 +459,10 @@ export class NativeBridgeController {
 
       return {
         windowId: target.windowId,
-        alias: target.name,
+        alias: spaceLabel(target),
         revision,
         changed: changedNames,
+        paused: binding?.paused ?? false,
         filter: binding?.filter,
         ruleState,
         coveredTabs,
@@ -451,7 +472,6 @@ export class NativeBridgeController {
     }
 
     if (env.cmd === 'headers.applyFile') {
-      const target = await this.resolveAuthorizedWindow(p.space, policy.allowedWindowIds)
       const rawJson = String(p.content || '')
       const preview = parseImportJson(rawJson)
       if (preview.presets.length !== 1 || preview.warnings.length) {
@@ -482,7 +502,7 @@ export class NativeBridgeController {
         actor,
         action: 'headers.applyFile',
         windowId: target.windowId,
-        spaceAlias: target.name,
+        spaceAlias: spaceLabel(target),
         summary: `应用文件配置 ${first.name}`,
         ok: true,
         undoId: undo.id,
@@ -499,7 +519,6 @@ export class NativeBridgeController {
     }
 
     if (env.cmd === 'open') {
-      const target = await this.resolveAuthorizedWindow(p.space, policy.allowedWindowIds)
       const url = normalizeHttpUrl(String(p.url || ''))
       if (!allowedDomain(url, policy)) throw new Error('目标域名未授权')
       const result = await controlledOpenUrl({
@@ -512,7 +531,7 @@ export class NativeBridgeController {
         actor,
         action: 'open',
         windowId: target.windowId,
-        spaceAlias: target.name,
+        spaceAlias: spaceLabel(target),
         summary: `受控打开 ${new URL(result.url).origin}`,
         ok: true,
       })
@@ -521,7 +540,6 @@ export class NativeBridgeController {
     }
 
     if (env.cmd === 'undo') {
-      const target = await this.resolveAuthorizedWindow(p.space, policy.allowedWindowIds)
       const {
         undo: undone,
         revision,
@@ -538,7 +556,7 @@ export class NativeBridgeController {
         actor,
         action: 'undo',
         windowId: target.windowId,
-        spaceAlias: target.name,
+        spaceAlias: spaceLabel(target),
         summary: `撤销: ${undone.summary}`,
         ok: true,
       })
@@ -552,7 +570,6 @@ export class NativeBridgeController {
     }
 
     if (env.cmd === 'site.summary') {
-      const target = await this.resolveAuthorizedWindow(p.space, policy.allowedWindowIds)
       const tabId = typeof p.tabId === 'number' ? p.tabId : target.activeTabId
       if (!tabId) throw new Error('当前 Space 没有活跃标签页')
       const data = await readSiteData(tabId, target.windowId, (origin) => allowedDomain(origin, policy))

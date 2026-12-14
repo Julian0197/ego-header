@@ -5,6 +5,25 @@ import type { ExtensionSnapshot, Preset, SpaceBinding } from '../../shared/types
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
 import type { HeaderEditorHandle } from './HeaderEditor'
 
+export function GroupColors({ color, onChange }: { color: string; onChange: (value: string) => void }) {
+  return (
+    <div className="flex items-center gap-1">
+      {LANE_COLORS.map((c) => (
+        <button
+          key={c.hex}
+          type="button"
+          onClick={() => onChange(c.hex)}
+          className={`h-5 w-5 cursor-pointer rounded-full border-2 ${color === c.hex ? 'border-slate-900 scale-110' : 'border-white'}`}
+          style={{ background: c.hex }}
+          title={c.name}
+          aria-label={c.name}
+          aria-pressed={color === c.hex}
+        />
+      ))}
+    </div>
+  )
+}
+
 export function SavePresetForm({
   binding,
   preset,
@@ -18,7 +37,8 @@ export function SavePresetForm({
   onSaved: (next: ExtensionSnapshot, message: string) => void
   onCancel: () => void
 }) {
-  const [name, setName] = useState('')
+  const [name, setName] = useState(preset?.name ?? '')
+  const updating = preset && name.trim() === preset.name
   const [color, setColor] = useState(binding.color)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -60,11 +80,11 @@ export function SavePresetForm({
       className="glass-card flex flex-wrap items-center gap-2 p-3"
       onSubmit={(e) => {
         e.preventDefault()
-        void save()
+        void save(updating ? preset : undefined)
       }}
     >
       <p className="w-full text-label text-slate-700">
-        保存到本机后，可在其他 Space 或重启后复用这组 Header。
+        {preset ? '保留组名可更新当前组，改名可另存为新组。' : '保存到本机后，可在其他 Space 或重启后复用这组 Header。'}
         {hasSensitive && <span className="block text-amber-800">敏感值也会以明文保存，包括未勾选的行。</span>}
       </p>
       <input
@@ -75,29 +95,10 @@ export function SavePresetForm({
         placeholder="新组名称，如结算联调"
         className="ego-input min-w-0 flex-1 basis-[160px]"
       />
-      <div className="flex items-center gap-1">
-        {LANE_COLORS.map((c) => (
-          <button
-            key={c.hex}
-            type="button"
-            onClick={() => setColor(c.hex)}
-            className={`h-5 w-5 cursor-pointer rounded-full border-2 ${color === c.hex ? 'border-slate-900 scale-110' : 'border-white'}`}
-            style={{ background: c.hex }}
-            title={c.name}
-            aria-pressed={color === c.hex}
-          />
-        ))}
-      </div>
+      {!updating && <GroupColors color={color} onChange={setColor} />}
       <button type="submit" disabled={!name.trim() || saving} className="ego-btn ego-btn-primary">
-        保存新组
+        {updating ? '更新当前组' : preset ? '另存为新组' : '保存新组'}
       </button>
-      {preset && (
-        <button type="button" disabled={saving} className="ego-btn max-w-full" onClick={() => void save(preset)}>
-          <span className="max-w-[130px] truncate" title={preset.name}>
-            覆盖「{preset.name}」
-          </span>
-        </button>
-      )}
       <button type="button" className="ego-btn" onClick={onCancel}>
         取消
       </button>

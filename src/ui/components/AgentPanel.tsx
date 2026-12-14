@@ -2,7 +2,7 @@ import { Bot, Check, Copy, Plug, Plus, RefreshCw, RotateCcw, Terminal, X } from 
 import { useState } from 'react'
 import type { ExtensionSnapshot, SpaceSummary } from '../../shared/types'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
-import { spaceLabel } from '../labels'
+import { spaceLabel } from '../../shared/groups'
 import { GlassSwitch, StatusPill } from './Primitives'
 
 export function AgentPanel({
@@ -15,7 +15,7 @@ export function AgentPanel({
   onSnapshot: (next: ExtensionSnapshot) => void
 }) {
   const [newHeader, setNewHeader] = useState('')
-  const [copied, setCopied] = useState<'mcp' | 'cli' | null>(null)
+  const [copied, setCopied] = useState<'mcp' | 'cli' | 'prompt' | null>(null)
   const { agentPolicy, bridgeStatus, spaces, auditLog } = snapshot
 
   const updatePolicy = async (patch: Partial<typeof agentPolicy>) => {
@@ -66,11 +66,12 @@ export function AgentPanel({
   const server = mcpSnippet ? JSON.parse(mcpSnippet).mcpServers['ego-header'] : null
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
   const cli = server ? `${quote(server.command)} ${quote(server.args[0])}` : ''
-  const alias = selectedSpace?.customName
-  const target = alias && !alias.startsWith('--') && !/^\d+$/.test(alias) ? quote(alias) : selectedSpace?.windowId
-  const cliSnippet = `${cli} spaces\n${cli} get --instance ${bridgeStatus.instancePid} --space ${target}`
+  const pid = bridgeStatus.instancePid
+  const id = selectedSpace?.windowId
+  const cliSnippet = `${cli} spaces\n${cli} get --instance ${pid} --space ${id}`
+  const prompt = `用 EgoHeader 检查 instancePid=${pid}、windowId=${id} 的 Space。先确认仍有授权，再告诉我勾选了哪些 Header、Filter、规则状态和覆盖标签数。只读，不修改。`
 
-  const copyText = async (kind: 'mcp' | 'cli', text: string) => {
+  const copyText = async (kind: 'mcp' | 'cli' | 'prompt', text: string) => {
     await navigator.clipboard.writeText(text)
     setCopied(kind)
     setTimeout(() => setCopied(null), 1500)
@@ -150,6 +151,16 @@ export function AgentPanel({
             )}
             复制 CLI 示例命令
           </button>
+          <button
+            type="button"
+            className="ego-btn"
+            disabled={!bridgeStatus.connected || !pid || !isCurrentAuthorized}
+            title="复制含当前窗口 ID 的只读检查指令，粘贴给 Agent"
+            onClick={() => void copyText('prompt', prompt)}
+          >
+            {copied === 'prompt' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Bot className="h-3.5 w-3.5" />}
+            {copied === 'prompt' ? '已复制' : '复制给 Agent'}
+          </button>
         </div>
       </div>
 
@@ -174,7 +185,9 @@ export function AgentPanel({
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div>
-            <div className="mb-1.5 text-caption text-slate-500">勾选允许 Agent 操作的 Space</div>
+            <div className="mb-1.5 text-caption text-slate-500">
+              已授权 {spaces.filter((s) => s.agentAllowed).length} / {spaces.length} 个 Space
+            </div>
             <div className="flex flex-wrap gap-1.5">
               {spaces.map((s) => {
                 const checked = agentPolicy.allowedWindowIds.includes(s.windowId)
@@ -200,7 +213,7 @@ export function AgentPanel({
               })}
             </div>
             <p className="mt-2 text-caption text-slate-600">
-              用铅笔命名后，Agent 可按名字操作。重启后需重新命名和授权。
+              勾选后 Agent 才能看到该窗口。用铅笔命名后可直接说「检查资金的 Header」。重启后需重新命名和授权。
             </p>
           </div>
 

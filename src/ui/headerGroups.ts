@@ -1,51 +1,11 @@
 import type { RefObject } from 'react'
-import { LANE_COLORS } from '../shared/constants'
-import type {
-  DomainFilter,
-  ExtensionSnapshot,
-  HeaderDraft,
-  Preset,
-  RuntimeRequest,
-  SpaceBinding,
-  SpaceSummary,
-} from '../shared/types'
+import { deriveShortName, makeId } from '../shared/constants'
+import type { ExtensionSnapshot, RuntimeRequest, SpaceSummary } from '../shared/types'
 import type { HeaderEditorHandle } from './components/HeaderEditor'
 import { sendRuntimeMessage } from './hooks/useEgoHeader'
-import { isUserGroup } from './labels'
+import { allSites, isUserGroup, switchGroupPatch } from '../shared/groups'
 
 type Patch = Extract<RuntimeRequest, { type: 'UPDATE_BINDING' }>['patch']
-
-const allSites: DomainFilter = { mode: 'all', domains: [] }
-
-export function currentGroup(binding: SpaceBinding | null, groups: Preset[]) {
-  return groups.find((p) => p.id === binding?.presetId)
-}
-
-// Copy only the selected rows and filters. Avoid nesting the undo stack or older drafts.
-function draft(source: Preset | SpaceBinding, presetId: string | null): HeaderDraft {
-  const { headers, responseHeaders = [], filter, shortName, color } = source
-  return { presetId, headers, responseHeaders, filter, shortName, color }
-}
-
-export function switchGroupPatch(binding: SpaceBinding | null, groups: Preset[], id: string | null): Patch | null {
-  const previous = currentGroup(binding, groups)?.id ?? null
-  if (id === previous) return null
-  const preset = groups.find((p) => p.id === id)
-  if (id && !preset) throw new Error('这组 Header 已删除')
-  const drafts = (binding?.drafts ?? []).filter((d) => !d.presetId || groups.some((p) => p.id === d.presetId))
-  const target = drafts.find((d) => d.presetId === id)
-  const remaining = drafts.filter((d) => d.presetId !== id && d.presetId !== previous)
-  if (binding) remaining.push(draft(binding, previous))
-  const empty: HeaderDraft = {
-    presetId: null,
-    shortName: 'CUST',
-    color: LANE_COLORS[0].hex,
-    headers: [],
-    responseHeaders: [],
-    filter: allSites,
-  }
-  return { ...(target ?? (preset ? draft(preset, id) : empty)), drafts: remaining }
-}
 
 export function headerActions(
   space: SpaceSummary | null,
@@ -85,19 +45,49 @@ export function headerActions(
     return patchBinding({ paused: !checked })
   }
 
+  const selectGroup = async (snapshot: ExtensionSnapshot, id: string | null) => {
+    const current = snapshot.spaces.find((s) => s.windowId === space?.windowId)
+    if (!current) throw new Error('窗口已关闭')
+    const patch = switchGroupPatch(current.binding, snapshot.presets.filter(isUserGroup), id)
+    if (patch) await patchBinding(patch)
+  }
+
   const switchGroup = async (id: string | null) => {
     if (!space || (await editor.current?.flush()) === false) return
     try {
       const latest = await sendRuntimeMessage<ExtensionSnapshot>({ type: 'GET_SNAPSHOT', windowId: space.windowId })
-      const current = latest.spaces.find((s) => s.windowId === space.windowId)
-      if (!current) throw new Error('窗口已关闭')
-      const patch = switchGroupPatch(current.binding, latest.presets.filter(isUserGroup), id)
-      if (patch) await patchBinding(patch)
+      await selectGroup(latest, id)
     } catch (e) {
       onError(e instanceof Error ? e.message : '切换失败')
     }
   }
-  return { enabled, patchBinding, toggle, switchGroup }
+
+  const createGroup = async (name: string, color: string) => {
+    if (!space) throw new Error('窗口已关闭')
+    const title = name.trim()
+    if (!title) throw new Error('请输入组名称')
+    if ((await editor.current?.flush()) === false) throw new Error('原组的修改未能保存，请重试')
+    const latest = await sendRuntimeMessage<ExtensionSnapshot>({ type: 'GET_SNAPSHOT', windowId: space.windowId })
+    if (!latest.spaces.some((s) => s.windowId === space.windowId)) throw new Error('窗口已关闭')
+    if (title === '默认组' || latest.presets.some((p) => p.name.toLowerCase() === title.toLowerCase()))
+      throw new Error('组名已存在，请换一个名称')
+    // Never persist the previous group's drafts, filters or credentials in a new group.
+    const id = makeId('preset')
+    const saved = await sendRuntimeMessage<ExtensionSnapshot>({
+      type: 'SAVE_PRESET',
+      preset: {
+        id,
+        name: title,
+        shortName: deriveShortName(title),
+        color,
+        headers: [],
+        responseHeaders: [],
+        filter: allSites,
+      },
+    })
+    await selectGroup(saved, id)
+  }
+  return { enabled, patchBinding, toggle, switchGroup, createGroup }
 }
 
 export function headerStatus(space: SpaceSummary | null) {

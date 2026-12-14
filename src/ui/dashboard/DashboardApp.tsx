@@ -1,7 +1,7 @@
 import { TrafficControls } from '../components/TrafficControls'
 import { WindowLabel } from '../components/WindowLabel'
-import { isUserGroup, spaceLabel } from '../labels'
-import { headerActions, headerStatus, currentGroup } from '../headerGroups'
+import { currentGroup, isUserGroup, spaceLabel } from '../../shared/groups'
+import { headerActions, headerStatus } from '../headerGroups'
 import { HeaderToggle, GroupPicker } from '../components/HeaderControls'
 import { Dropdown } from '../components/Dropdown'
 import { Bot, Download, ExternalLink, Layers, Plug, RefreshCw, RotateCcw, Save, Trash2, Upload } from 'lucide-react'
@@ -70,8 +70,11 @@ export function DashboardApp() {
     setMainTab(tab)
   }
   const groups = snapshot?.presets.filter(isUserGroup) ?? []
-  const { enabled, toggle, patchBinding, switchGroup } = headerActions(selectedSpace, editor, setSnapshot, (msg) =>
-    setToast({ msg, tone: 'error' })
+  const { enabled, toggle, patchBinding, switchGroup, createGroup } = headerActions(
+    selectedSpace,
+    editor,
+    setSnapshot,
+    (msg) => setToast({ msg, tone: 'error' })
   )
   const selectGroup = (id: string | null) => {
     setSavingPreset(false)
@@ -136,6 +139,7 @@ export function DashboardApp() {
     )
   }
 
+  const group = currentGroup(binding, groups)
   const status = headerStatus(selectedSpace)
 
   return (
@@ -373,7 +377,18 @@ export function DashboardApp() {
             <div className="glass-card flex flex-wrap items-center justify-between gap-2 p-3">
               <div className="flex min-w-0 items-center gap-4">
                 <HeaderToggle key={selectedSpace?.windowId} checked={enabled} onChange={toggle} />
-                <GroupPicker binding={binding} groups={groups} onChange={selectGroup} />
+                {selectedSpace && (
+                  <GroupPicker
+                    key={selectedSpace.windowId}
+                    binding={binding}
+                    groups={groups}
+                    onChange={selectGroup}
+                    onCreate={async (name, color) => {
+                      setSavingPreset(false)
+                      await createGroup(name, color)
+                    }}
+                  />
+                )}
               </div>
               <div className="flex items-center gap-2">
                 {lastUndo && selectedSpace && (
@@ -396,7 +411,7 @@ export function DashboardApp() {
                 )}
                 {binding && (
                   <button type="button" className="ego-btn" onClick={() => setSavingPreset((v) => !v)}>
-                    <Save className="h-3.5 w-3.5" /> 保存为组
+                    <Save className="h-3.5 w-3.5" /> {group ? '保存修改' : '保存为组'}
                   </button>
                 )}
               </div>
@@ -407,7 +422,7 @@ export function DashboardApp() {
                 key={binding.windowId + ':' + binding.presetId}
                 binding={binding}
                 editor={editor}
-                preset={currentGroup(binding, groups)}
+                preset={group}
                 onSaved={(next, msg) => {
                   setSnapshot(next)
                   setSavingPreset(false)

@@ -1,17 +1,24 @@
 import { ClipboardPaste, Eye, EyeOff, Plus, ShieldAlert, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { isSensitiveHeaderName, parseBulkHeadersText, validateHeaderRow } from '../../shared/compiler'
 import { makeId } from '../../shared/constants'
 import type { HeaderRow } from '../../shared/types'
 
+export interface HeaderEditorHandle {
+  flush: () => Promise<boolean>
+  cancel: () => void
+}
+
 export function HeaderEditor({
+  ref,
   headers,
   onChange,
   compact = false,
   isAllDomains = false,
 }: {
   headers: HeaderRow[]
-  onChange: (next: HeaderRow[]) => void
+  ref?: Ref<HeaderEditorHandle>
+  onChange: (next: HeaderRow[]) => Promise<boolean>
   compact?: boolean
   isAllDomains?: boolean
 }) {
@@ -21,23 +28,47 @@ export function HeaderEditor({
   const [bulkText, setBulkText] = useState('')
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  const lastSubmitted = useRef<string | null>(null)
+  const pending = useRef<HeaderRow[] | null>(null)
+  const saving = useRef<Promise<boolean>>(Promise.resolve(true))
+
+  const cancel = () => {
+    if (debounceRef.current) clearTimeout(debounceRef.current)
+    pending.current = null
+  }
+  const flush = () => {
+    const next = pending.current
+    cancel()
+    if (next) {
+      lastSubmitted.current = JSON.stringify(next)
+      saving.current = onChange(next)
+    }
+    return saving.current
+  }
+  useImperativeHandle(ref, () => ({
+    flush,
+    cancel: () => {
+      cancel()
+      setDraft(headers)
+    },
+  }))
+  const signature = JSON.stringify(headers)
+  useEffect(() => cancel, [])
   useEffect(() => {
+    if (pending.current && lastSubmitted.current === signature) return
+    cancel()
     setDraft(headers)
-  }, [headers])
+    setRevealedIds({})
+    saving.current = Promise.resolve(true)
+  }, [signature])
 
   const commit = (next: HeaderRow[], immediate = false) => {
     setDraft(next)
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-    if (immediate) {
-      onChange(next)
-    } else {
-      debounceRef.current = setTimeout(() => onChange(next), 240)
-    }
+    cancel()
+    pending.current = next
+    if (immediate) void flush()
+    else debounceRef.current = setTimeout(flush, 240)
   }
-
-  useEffect(() => () => {
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-  }, [])
 
   const updateRow = (id: string, patch: Partial<HeaderRow>, immediate = false) => {
     const next = draft.map((row) => (row.id === id ? { ...row, ...patch } : row))
@@ -45,15 +76,15 @@ export function HeaderEditor({
   }
 
   const addRow = () => {
-    const next: HeaderRow[] = [
-      ...draft,
-      { id: makeId('h'), enabled: true, name: '', value: '', operation: 'set' },
-    ]
+    const next: HeaderRow[] = [...draft, { id: makeId('h'), enabled: true, name: '', value: '', operation: 'set' }]
     commit(next, true)
   }
 
   const removeRow = (id: string) => {
-    commit(draft.filter((r) => r.id !== id), true)
+    commit(
+      draft.filter((r) => r.id !== id),
+      true
+    )
   }
 
   const handleBulkApply = () => {
@@ -65,8 +96,7 @@ export function HeaderEditor({
     setShowBulk(false)
   }
 
-  const hasSensitiveOnAll =
-    isAllDomains && draft.some((h) => h.enabled && isSensitiveHeaderName(h.name))
+  const hasSensitiveOnAll = isAllDomains && draft.some((h) => h.enabled && isSensitiveHeaderName(h.name))
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -112,13 +142,7 @@ export function HeaderEditor({
                 {!compact && (
                   <button
                     type="button"
-                    onClick={() =>
-                      updateRow(
-                        row.id,
-                        { operation: row.operation === 'set' ? 'remove' : 'set' },
-                        true
-                      )
-                    }
+                    onClick={() => updateRow(row.id, { operation: row.operation === 'set' ? 'remove' : 'set' }, true)}
                     className={`shrink-0 cursor-pointer rounded-md border px-1.5 py-0.5 text-[10px] ${
                       row.operation === 'remove'
                         ? 'border-rose-200 bg-rose-50 text-rose-700'

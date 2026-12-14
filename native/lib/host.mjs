@@ -3,12 +3,13 @@ import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import {
-  attachJsonLineReader,
-  createNativeMessageReader,
-  writeJsonLine,
-  writeNativeMessage,
-} from './protocol.mjs'
+import { fileURLToPath } from 'node:url'
+import { attachJsonLineReader, createNativeMessageReader, writeJsonLine, writeNativeMessage } from './protocol.mjs'
+
+export function mcpConfig() {
+  const binPath = fileURLToPath(new URL('../bin/ego-header.mjs', import.meta.url))
+  return { mcpServers: { 'ego-header': { command: process.execPath, args: [binPath, '--mcp'] } } }
+}
 
 export function getHostsDir() {
   return process.env.EGOHEADER_HOSTS_DIR || path.join(os.homedir(), '.ego-header', 'hosts')
@@ -98,7 +99,7 @@ export function startNativeHost({ stdin = process.stdin, stdout = process.stdout
           extensionId: msg.extensionId || null,
           browser: msg.browser || null,
         }
-        writeNativeMessage(stdout, { type: 'hello_ack', pid: process.pid, socketPath })
+        writeNativeMessage(stdout, { type: 'hello_ack', pid: process.pid, socketPath, mcpConfig: mcpConfig() })
         return
       }
       if (msg.type === 'response' && typeof msg.id === 'string') {

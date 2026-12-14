@@ -1,10 +1,5 @@
-import {
-  diffKeyValueEntries,
-  isSensitiveCookie,
-  isSensitiveStorageKey,
-  makeCookieKey,
-} from '../shared/storage-utils'
-import type { CookieItem, SiteDataSnapshot, SiteDiffResult, StorageEntry } from '../shared/types'
+import { diffKeyValueEntries, isSensitiveCookie, isSensitiveStorageKey, makeCookieKey } from '../shared/storage-utils'
+import type { CookieItem, SiteDataSnapshot, SiteDiffResult, SiteTarget, StorageEntry } from '../shared/types'
 
 function safeOrigin(url?: string): string | null {
   if (!url) return null
@@ -20,14 +15,10 @@ function safeOrigin(url?: string): string | null {
 }
 
 async function resolveCookieStoreId(tabId: number): Promise<string> {
-  try {
-    const stores = await chrome.cookies.getAllCookieStores()
-    const match = stores.find((s) => s.tabIds.includes(tabId))
-    if (match) return match.id
-  } catch {
-    // Fallback to default store
-  }
-  return '0'
+  const stores = await chrome.cookies.getAllCookieStores()
+  const match = stores.find((s) => s.tabIds.includes(tabId))
+  if (!match) throw new Error('找不到标签的 Cookie Store，请重新读取')
+  return match.id
 }
 
 async function getCookiesForUrl(url: string, storeId: string): Promise<CookieItem[]> {
@@ -35,11 +26,12 @@ async function getCookiesForUrl(url: string, storeId: string): Promise<CookieIte
 
   const addRaw = (rawList: chrome.cookies.Cookie[]) => {
     for (const c of rawList) {
-      const partitionTopLevelSite = (c as unknown as { partitionKey?: { topLevelSite?: string } }).partitionKey
-        ?.topLevelSite
+      const partitionTopLevelSite = c.partitionKey?.topLevelSite
+      const hasCrossSiteAncestor = c.partitionKey?.hasCrossSiteAncestor
       const key = makeCookieKey({
         storeId: c.storeId,
         partitionTopLevelSite,
+        hasCrossSiteAncestor,
         domain: c.domain,
         hostOnly: c.hostOnly,
         path: c.path,
@@ -59,6 +51,7 @@ async function getCookiesForUrl(url: string, storeId: string): Promise<CookieIte
         expirationDate: c.expirationDate,
         storeId: c.storeId,
         partitionTopLevelSite,
+        hasCrossSiteAncestor,
         sensitive: isSensitiveCookie({ name: c.name, httpOnly: c.httpOnly }),
       })
     }
@@ -85,6 +78,7 @@ async function getCookiesForUrl(url: string, storeId: string): Promise<CookieIte
 
 async function readWebStorageInTab(tabId: number): Promise<{
   origin: string | null
+  documentId?: string
   local: StorageEntry[]
   session: StorageEntry[]
   error?: string
@@ -117,6 +111,7 @@ async function readWebStorageInTab(tabId: number): Promise<{
     }
     return {
       origin: first.origin,
+      documentId: results[0].documentId,
       local: first.local
         .map((e) => ({ ...e, sensitive: isSensitiveStorageKey(e.key) }))
         .sort((a, b) => a.key.localeCompare(b.key)),
@@ -134,8 +129,13 @@ async function readWebStorageInTab(tabId: number): Promise<{
   }
 }
 
-export async function readSiteData(tabId: number): Promise<SiteDataSnapshot> {
+export async function readSiteData(
+  tabId: number,
+  expectedWindowId?: number,
+  allowOrigin?: (origin: string) => boolean
+): Promise<SiteDataSnapshot> {
   const tab = await chrome.tabs.get(tabId)
+  if (expectedWindowId !== undefined && tab.windowId !== expectedWindowId) throw new Error('标签页不属于授权的 Space')
   const url = tab.url || ''
   const origin = safeOrigin(url)
 
@@ -152,13 +152,20 @@ export async function readSiteData(tabId: number): Promise<SiteDataSnapshot> {
     }
   }
 
+  if (allowOrigin && !allowOrigin(origin)) throw new Error('站点未授权')
   const storeId = await resolveCookieStoreId(tabId)
   const [cookies, storage] = await Promise.all([getCookiesForUrl(url, storeId), readWebStorageInTab(tabId)])
 
+  const current = await chrome.tabs.get(tabId)
+  if (current.windowId !== tab.windowId || current.url !== url || (storage.origin && storage.origin !== origin)) {
+    throw new Error('标签页已移动或跳转，请刷新后重试')
+  }
   return {
     tabId,
     windowId: tab.windowId,
     origin: storage.origin || origin,
+    storeId,
+    documentId: storage.documentId,
     url,
     cookies,
     localStorage: storage.local,
@@ -167,128 +174,107 @@ export async function readSiteData(tabId: number): Promise<SiteDataSnapshot> {
   }
 }
 
-export async function setCookieForTab(
-  tabId: number,
-  cookie: {
-    name: string
-    value: string
-    domain?: string
-    path?: string
-    secure?: boolean
-    httpOnly?: boolean
-    sameSite?: chrome.cookies.SameSiteStatus
-    expirationDate?: number
-    hostOnly?: boolean
-    partitionTopLevelSite?: string
-  }
-): Promise<void> {
-  const tab = await chrome.tabs.get(tabId)
-  if (!tab.url || !safeOrigin(tab.url)) {
-    throw new Error('仅支持在 HTTP(S) 页面写入 Cookie')
-  }
-  const storeId = await resolveCookieStoreId(tabId)
-  const details: chrome.cookies.SetDetails = {
-    url: tab.url,
-    storeId,
-    name: cookie.name.trim(),
-    value: cookie.value,
-    path: cookie.path || '/',
-    secure: cookie.secure,
-    httpOnly: cookie.httpOnly,
-    sameSite: cookie.sameSite,
-    expirationDate: cookie.expirationDate,
-  }
-  // Preserve hostOnly by omitting `domain` when hostOnly is true
-  if (cookie.domain && !cookie.hostOnly) {
-    details.domain = cookie.domain
-  }
-  if (cookie.partitionTopLevelSite) {
-    ;(details as unknown as { partitionKey?: { topLevelSite: string } }).partitionKey = {
-      topLevelSite: cookie.partitionTopLevelSite,
-    }
-  }
-  const saved = await chrome.cookies.set(details)
-  if (!saved) {
-    throw new Error('写入 Cookie 失败（请检查 Domain / Secure / SameSite 属性约束）')
+async function checkTarget(target: SiteTarget) {
+  const tab = await chrome.tabs.get(target.tabId)
+  if (
+    tab.windowId !== target.windowId ||
+    tab.url !== target.url ||
+    !target.origin ||
+    safeOrigin(tab.url) !== target.origin ||
+    (await resolveCookieStoreId(target.tabId)) !== target.storeId
+  ) {
+    throw new Error('标签已移动、跳转或存储区发生变化，请重新读取')
   }
 }
 
-export async function deleteCookieForTab(
-  _tabId: number,
-  cookie: {
-    name: string
-    domain: string
-    path: string
-    secure: boolean
-    storeId: string
-    partitionTopLevelSite?: string
+async function currentCookie(target: SiteTarget, key: string) {
+  const items = await getCookiesForUrl(target.url, target.storeId)
+  const cookie = items.find((c) => c.key === key)
+  if (!cookie) throw new Error('Cookie 已发生变化，请重新读取')
+  return cookie
+}
+
+function partition(cookie?: CookieItem) {
+  return cookie?.partitionTopLevelSite
+    ? {
+        topLevelSite: cookie.partitionTopLevelSite,
+        hasCrossSiteAncestor: cookie.hasCrossSiteAncestor,
+      }
+    : undefined
+}
+
+export async function setCookieForTab(target: SiteTarget, input: { name: string; value: string }, key?: string) {
+  await checkTarget(target)
+  const cookie = key ? await currentCookie(target, key) : undefined
+  const name = cookie?.name ?? input.name.trim()
+  if (
+    !cookie &&
+    (await getCookiesForUrl(target.url, target.storeId)).some((c) => c.name === name && c.path === '/' && c.hostOnly)
+  ) {
+    throw new Error('同名 Cookie 已存在，请选中后编辑')
   }
-): Promise<void> {
-  const cleanHost = cookie.domain.replace(/^\./, '')
-  const protocol = cookie.secure ? 'https:' : 'http:'
-  const url = `${protocol}//${cleanHost}${cookie.path || '/'}`
-  const details: chrome.cookies.CookieDetails = {
-    url,
+  await checkTarget(target)
+  const saved = await chrome.cookies.set({
+    url: target.url,
+    storeId: target.storeId,
+    name,
+    value: input.value,
+    domain: cookie?.hostOnly ? undefined : cookie?.domain,
+    path: cookie?.path ?? '/',
+    secure: cookie?.secure,
+    httpOnly: cookie?.httpOnly,
+    sameSite: cookie?.sameSite as chrome.cookies.SameSiteStatus | undefined,
+    expirationDate: cookie?.expirationDate,
+    partitionKey: partition(cookie),
+  })
+  if (!saved) throw new Error('写入 Cookie 失败，请检查 Cookie 属性')
+}
+
+export async function deleteCookieForTab(target: SiteTarget, key: string) {
+  await checkTarget(target)
+  const cookie = await currentCookie(target, key)
+  const details = {
+    url: `${cookie.secure ? 'https' : 'http'}://${cookie.domain.replace(/^\./, '')}${cookie.path}`,
+    storeId: target.storeId,
     name: cookie.name,
-    storeId: cookie.storeId,
+    partitionKey: partition(cookie),
   }
-  if (cookie.partitionTopLevelSite) {
-    ;(details as unknown as { partitionKey?: { topLevelSite: string } }).partitionKey = {
-      topLevelSite: cookie.partitionTopLevelSite,
-    }
-  }
-  await chrome.cookies.remove(details)
+  // cookies.remove selects by URL/name. Refuse an ambiguous same-name match.
+  const match = await chrome.cookies.get(details)
+  if (
+    !match ||
+    makeCookieKey({
+      ...match,
+      partitionTopLevelSite: match.partitionKey?.topLevelSite,
+      hasCrossSiteAncestor: match.partitionKey?.hasCrossSiteAncestor,
+    }) !== key
+  )
+    throw new Error('Cookie 匹配不唯一，已取消删除')
+  await checkTarget(target)
+  if (!(await chrome.cookies.remove(details))) throw new Error('Cookie 删除失败')
 }
 
-export async function setWebStorageInTab(
-  tabId: number,
+export async function updateWebStorage(
+  target: SiteTarget,
   area: 'local' | 'session',
   key: string,
-  value: string,
-  expectedOrigin?: string
-): Promise<void> {
-  const results = await chrome.scripting.executeScript({
-    target: { tabId },
+  value: string | null
+) {
+  await checkTarget(target)
+  if (!target.documentId) throw new Error('缺少目标文档，请重新读取')
+  const [result] = await chrome.scripting.executeScript({
+    target: { tabId: target.tabId, documentIds: [target.documentId] },
     world: 'ISOLATED',
-    args: [area, key, value, expectedOrigin || null],
-    func: (storageArea: string, k: string, v: string, originGuard: string | null) => {
-      if (originGuard && window.location.origin !== originGuard) {
-        return { ok: false, error: `页面已跳转到 ${window.location.origin}，已取消写入` }
-      }
-      const target = storageArea === 'local' ? window.localStorage : window.sessionStorage
-      target.setItem(k, v)
-      return { ok: true }
+    args: [area, key, value, target.origin],
+    func: (area: string, key: string, value: string | null, origin: string) => {
+      if (window.location.origin !== origin) return false
+      const storage = area === 'local' ? window.localStorage : window.sessionStorage
+      if (value === null) storage.removeItem(key)
+      else storage.setItem(key, value)
+      return true
     },
   })
-  const res = results[0]?.result as { ok: boolean; error?: string } | undefined
-  if (!res?.ok) {
-    throw new Error(res?.error || '写入 Web Storage 失败')
-  }
-}
-
-export async function deleteWebStorageInTab(
-  tabId: number,
-  area: 'local' | 'session',
-  key: string,
-  expectedOrigin?: string
-): Promise<void> {
-  const results = await chrome.scripting.executeScript({
-    target: { tabId },
-    world: 'ISOLATED',
-    args: [area, key, expectedOrigin || null],
-    func: (storageArea: string, k: string, originGuard: string | null) => {
-      if (originGuard && window.location.origin !== originGuard) {
-        return { ok: false, error: `页面已跳转到 ${window.location.origin}，已取消删除` }
-      }
-      const target = storageArea === 'local' ? window.localStorage : window.sessionStorage
-      target.removeItem(k)
-      return { ok: true }
-    },
-  })
-  const res = results[0]?.result as { ok: boolean; error?: string } | undefined
-  if (!res?.ok) {
-    throw new Error(res?.error || '删除 Web Storage 失败')
-  }
+  if (!result?.result) throw new Error('页面已跳转或 Storage 不可写，请重新读取')
 }
 
 export async function diffSiteDataBetweenTabs(

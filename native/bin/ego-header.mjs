@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { installNativeHost } from '../install-host.mjs'
-import { sendBridgeCommand } from '../lib/client.mjs'
-import { startNativeHost } from '../lib/host.mjs'
+import { sendBridgeCommand as sendCommand } from '../lib/client.mjs'
+import { startNativeHost, mcpConfig } from '../lib/host.mjs'
 import { startMcpServer } from '../lib/mcp.mjs'
 
 const args = process.argv.slice(2)
@@ -42,7 +41,7 @@ function getAllFlags(argv, name) {
 function printHelp() {
   console.log(`EgoHeader CLI — ModHeader for Ego Lite
 
-Usage:
+Usage (浏览器命令可附加 --instance <PID> 指定实例):
   ego-header spaces [--json]                              列出所有已授权的在线 Space
   ego-header get [--space <id|alias>] [--json]            查看指定 Space 的 Header 配置
   ego-header use [--space <id|alias>] <preset|off>        切换泳道预设或关闭
@@ -65,6 +64,11 @@ async function runCli(argv) {
     return
   }
 
+  const instance = argv.indexOf('--instance')
+  const instancePid = instance === -1 ? undefined : Number(argv.splice(instance, 2)[1])
+  if (instancePid !== undefined && (!Number.isSafeInteger(instancePid) || instancePid <= 0))
+    throw new Error('--instance 需要有效的实例 PID')
+  const sendBridgeCommand = (cmd, params) => sendCommand(cmd, params, { instancePid })
   const space = getFlag(argv, '--space')
   const revRaw = getFlag(argv, '--rev')
   const expectedRev = revRaw !== undefined ? Number(revRaw) : undefined
@@ -84,15 +88,7 @@ async function runCli(argv) {
     }
 
     case 'mcp-config': {
-      const binPath = fileURLToPath(import.meta.url)
-      printOut({
-        mcpServers: {
-          'ego-header': {
-            command: process.execPath,
-            args: [binPath, '--mcp'],
-          },
-        },
-      })
+      printOut(mcpConfig())
       return
     }
 
@@ -108,9 +104,12 @@ async function runCli(argv) {
         return
       }
       for (const s of list) {
-        const hdrs = (s.headers || []).filter((h) => h.enabled).map((h) => `${h.name}=${h.value}`).join(', ')
+        const hdrs = (s.headers || [])
+          .filter((h) => h.enabled)
+          .map((h) => `${h.name}=${h.value}`)
+          .join(', ')
         console.log(
-          `[${s.windowId}] ${s.alias} | ${s.paused ? 'PAUSED' : s.shortName || 'UNBOUND'} | rev=${s.revision} | tabs=${s.tabCount} | ${hdrs || '(no headers)'}`
+          `[${s.instancePid ?? data.instancePid}/${s.windowId}] ${s.alias} | ${s.paused ? 'PAUSED' : s.shortName || 'UNBOUND'} | rev=${s.revision} | tabs=${s.tabCount} | ${hdrs || '(no headers)'}`
         )
       }
       return
@@ -123,7 +122,9 @@ async function runCli(argv) {
     }
 
     case 'use': {
-      const preset = getFlag(argv, '--preset') || argv.slice(1).find((a, i, arr) => !a.startsWith('-') && arr[i - 1] !== '--space' && arr[i - 1] !== '--rev')
+      const preset =
+        getFlag(argv, '--preset') ||
+        argv.slice(1).find((a, i, arr) => !a.startsWith('-') && arr[i - 1] !== '--space' && arr[i - 1] !== '--rev')
       if (!preset) throw new Error('请指定预设名称或 off，例如: ego-header use --space A "PPE · A"')
       const data = await sendBridgeCommand('headers.use', { space, preset, expectedRev })
       printOut(data)
@@ -144,7 +145,8 @@ async function runCli(argv) {
           pairs.push({ name: token.slice(0, eq), value: token.slice(eq + 1) })
         }
       }
-      if (pairs.length === 0) throw new Error('请提供至少一个 key=value，例如: ego-header set --space A x-tt-env=ppe_fix')
+      if (pairs.length === 0)
+        throw new Error('请提供至少一个 key=value，例如: ego-header set --space A x-tt-env=ppe_fix')
       const data = await sendBridgeCommand('headers.set', {
         space,
         headers: pairs,
@@ -181,7 +183,8 @@ async function runCli(argv) {
     }
 
     case 'open': {
-      const url = getFlag(argv, '--url') || argv.slice(1).find((a, i, arr) => !a.startsWith('-') && arr[i - 1] !== '--space')
+      const url =
+        getFlag(argv, '--url') || argv.slice(1).find((a, i, arr) => !a.startsWith('-') && arr[i - 1] !== '--space')
       if (!url) throw new Error('请提供要打开的 URL')
       const data = await sendBridgeCommand('open', { space, url, active: argv.includes('--active') })
       printOut(data)

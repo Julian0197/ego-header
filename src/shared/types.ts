@@ -45,6 +45,7 @@ export interface UndoRecord {
   summary: string
   prevBinding: SpaceBinding | null
   prevRevision: number
+  appliedRevision: number
   createdAt: number
 }
 
@@ -87,6 +88,7 @@ export interface SpaceSummary {
   activeTabOrigin: string | null
   tabs: TabBrief[]
   binding: SpaceBinding | null
+  revision: number
   ruleInstalled: boolean
   coveredTabCount: number
   agentAllowed: boolean
@@ -96,6 +98,8 @@ export interface SpaceSummary {
 export interface BridgeStatus {
   enabled: boolean
   connected: boolean
+  mcpConfig: string | null
+  instancePid: number | null
   lastConnectedAt: number | null
   lastError: string | null
   extensionId: string
@@ -129,6 +133,7 @@ export interface CookieItem {
   expirationDate?: number
   storeId: string
   partitionTopLevelSite?: string
+  hasCrossSiteAncestor?: boolean
   sensitive: boolean
 }
 
@@ -145,6 +150,7 @@ export interface SiteDataSnapshot {
   origin: string | null
   url: string
   documentId?: string
+  storeId?: string
   cookies: CookieItem[]
   localStorage: StorageEntry[]
   sessionStorage: StorageEntry[]
@@ -167,10 +173,23 @@ export interface SiteDiffResult {
   items: SiteDiffItem[]
 }
 
+export interface SiteTarget {
+  tabId: number
+  windowId: number
+  origin: string
+  url: string
+  storeId: string
+  documentId: string
+}
+
 export type RuntimeRequest =
   | { type: 'GET_SNAPSHOT'; windowId?: number; tabId?: number }
   | { type: 'APPLY_PRESET'; windowId: number; presetId: string | null }
-  | { type: 'UPDATE_BINDING'; windowId: number; patch: Partial<Pick<SpaceBinding, 'alias' | 'paused' | 'headers' | 'filter' | 'color' | 'shortName' | 'presetId'>> }
+  | {
+      type: 'UPDATE_BINDING'
+      windowId: number
+      patch: Partial<Pick<SpaceBinding, 'alias' | 'paused' | 'headers' | 'filter' | 'color' | 'shortName' | 'presetId'>>
+    }
   | { type: 'UNBIND_SPACE'; windowId: number }
   | { type: 'UNDO_SPACE'; windowId: number; undoId?: string }
   | { type: 'SAVE_PRESET'; preset: Omit<Preset, 'id' | 'updatedAt'> & { id?: string } }
@@ -181,9 +200,9 @@ export type RuntimeRequest =
   | { type: 'SNIFF_PAGE_DOMAINS'; tabId: number }
   | { type: 'UPDATE_AGENT_POLICY'; patch: Partial<AgentPolicy> }
   | { type: 'RECONNECT_BRIDGE' }
-  | { type: 'GET_SITE_DATA'; tabId: number }
-  | { type: 'SET_COOKIE'; tabId: number; cookie: { name: string; value: string; domain?: string; path?: string; secure?: boolean; httpOnly?: boolean; sameSite?: chrome.cookies.SameSiteStatus; expirationDate?: number; hostOnly?: boolean; partitionTopLevelSite?: string } }
-  | { type: 'DELETE_COOKIE'; tabId: number; cookie: { name: string; domain: string; path: string; secure: boolean; storeId: string; partitionTopLevelSite?: string } }
-  | { type: 'SET_WEB_STORAGE'; tabId: number; area: 'local' | 'session'; key: string; value: string; expectedOrigin?: string }
-  | { type: 'DELETE_WEB_STORAGE'; tabId: number; area: 'local' | 'session'; key: string; expectedOrigin?: string }
+  | { type: 'GET_SITE_DATA'; tabId: number; windowId: number }
+  | { type: 'SET_COOKIE'; target: SiteTarget; cookie: { name: string; value: string }; cookieKey?: string }
+  | { type: 'DELETE_COOKIE'; target: SiteTarget; cookieKey: string }
+  | { type: 'SET_WEB_STORAGE'; target: SiteTarget; area: 'local' | 'session'; key: string; value: string }
+  | { type: 'DELETE_WEB_STORAGE'; target: SiteTarget; area: 'local' | 'session'; key: string }
   | { type: 'DIFF_SITE_DATA'; leftTabId: number; rightTabId: number; kind: 'cookies' | 'local' | 'session' }

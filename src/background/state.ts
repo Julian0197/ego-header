@@ -1,3 +1,5 @@
+import { assertAgentChange } from './policy'
+import { parseDomainFilter } from '../shared/compiler'
 import {
   DEFAULT_AGENT_POLICY,
   DEFAULT_PRESETS,
@@ -6,13 +8,7 @@ import {
   deriveShortName,
   makeId,
 } from '../shared/constants'
-import type {
-  AgentPolicy,
-  AuditEntry,
-  Preset,
-  SpaceBinding,
-  UndoRecord,
-} from '../shared/types'
+import type { AgentPolicy, AuditEntry, Preset, SpaceBinding, UndoRecord } from '../shared/types'
 
 const MAX_UNDO_PER_WINDOW = 15
 const MAX_AUDIT_ENTRIES = 60
@@ -33,43 +29,41 @@ export async function setPresets(presets: Preset[]): Promise<void> {
   await chrome.storage.local.set({ [STORAGE_KEYS.PRESETS]: presets })
 }
 
+// One queue covers UI, native commands and lifecycle reconciliation, including revision checks.
+let tail = Promise.resolve()
+export function serialize<T>(operation: () => Promise<T>): Promise<T> {
+  const next = tail.then(operation)
+  tail = next.then(
+    () => {},
+    () => {}
+  )
+  return next
+}
+
 export async function getAgentPolicy(): Promise<AgentPolicy> {
-  const res = await chrome.storage.local.get(STORAGE_KEYS.AGENT_POLICY)
-  const stored = res[STORAGE_KEYS.AGENT_POLICY] as Partial<AgentPolicy> | undefined
-  if (!stored || typeof stored !== 'object') {
-    return clone(DEFAULT_AGENT_POLICY)
-  }
+  const key = STORAGE_KEYS.AGENT_POLICY
+  const [local, session] = await Promise.all([chrome.storage.local.get(key), chrome.storage.session.get(key)])
+  const prefs = local[key] as Partial<AgentPolicy> | undefined
+  const grants = session[key] as Partial<AgentPolicy> | undefined
   return {
-    enabled: Boolean(stored.enabled),
-    allowedWindowIds: Array.isArray(stored.allowedWindowIds) ? stored.allowedWindowIds.map(Number) : [],
-    allowedHeaders: Array.isArray(stored.allowedHeaders)
-      ? stored.allowedHeaders.map((h) => String(h).trim().toLowerCase()).filter(Boolean)
-      : [...DEFAULT_AGENT_POLICY.allowedHeaders],
-    allowedDomains: Array.isArray(stored.allowedDomains)
-      ? stored.allowedDomains.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
-      : [],
+    enabled: grants?.enabled === true,
+    allowedWindowIds: grants?.allowedWindowIds ?? [],
+    allowedHeaders: prefs?.allowedHeaders ?? [...DEFAULT_AGENT_POLICY.allowedHeaders],
+    allowedDomains: prefs?.allowedDomains ?? [],
   }
 }
 
 export async function saveAgentPolicy(patch: Partial<AgentPolicy>): Promise<AgentPolicy> {
   const current = await getAgentPolicy()
-  const next: AgentPolicy = {
-    enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled,
-    allowedWindowIds:
-      patch.allowedWindowIds !== undefined
-        ? Array.from(new Set(patch.allowedWindowIds.map(Number)))
-        : current.allowedWindowIds,
-    allowedHeaders:
-      patch.allowedHeaders !== undefined
-        ? Array.from(new Set(patch.allowedHeaders.map((h) => h.trim().toLowerCase()).filter(Boolean)))
-        : current.allowedHeaders,
-    allowedDomains:
-      patch.allowedDomains !== undefined
-        ? Array.from(new Set(patch.allowedDomains.map((d) => d.trim().toLowerCase()).filter(Boolean)))
-        : current.allowedDomains,
-  }
-  await chrome.storage.local.set({ [STORAGE_KEYS.AGENT_POLICY]: next })
-  return next
+  const normalize = (items: string[]) => [...new Set(items.map((h) => h.trim().toLowerCase()).filter(Boolean))]
+  const allowedHeaders = normalize(patch.allowedHeaders ?? current.allowedHeaders)
+  const allowedDomains = normalize(patch.allowedDomains ?? current.allowedDomains)
+  const enabled = patch.enabled ?? current.enabled
+  const allowedWindowIds = [...new Set(patch.allowedWindowIds ?? current.allowedWindowIds)]
+  const key = STORAGE_KEYS.AGENT_POLICY
+  await chrome.storage.local.set({ [key]: { allowedHeaders, allowedDomains } })
+  await chrome.storage.session.set({ [key]: { enabled, allowedWindowIds } })
+  return { enabled, allowedWindowIds, allowedHeaders, allowedDomains }
 }
 
 export async function getBindings(): Promise<Record<number, SpaceBinding>> {
@@ -79,8 +73,9 @@ export async function getBindings(): Promise<Record<number, SpaceBinding>> {
   return stored as Record<number, SpaceBinding>
 }
 
-export async function setBindings(bindings: Record<number, SpaceBinding>): Promise<void> {
-  await chrome.storage.session.set({ [STORAGE_KEYS.SESSION_BINDINGS]: bindings })
+export async function getRevisions(): Promise<Record<number, number>> {
+  const key = STORAGE_KEYS.SESSION_REVISIONS
+  return ((await chrome.storage.session.get(key))[key] as Record<number, number>) || {}
 }
 
 export async function getUndoMap(): Promise<Record<number, UndoRecord[]>> {
@@ -88,20 +83,6 @@ export async function getUndoMap(): Promise<Record<number, UndoRecord[]>> {
   const stored = res[STORAGE_KEYS.SESSION_UNDOS]
   if (!stored || typeof stored !== 'object') return {}
   return stored as Record<number, UndoRecord[]>
-}
-
-export async function pushUndo(record: Omit<UndoRecord, 'id' | 'createdAt'>): Promise<UndoRecord> {
-  const map = await getUndoMap()
-  const entry: UndoRecord = {
-    ...record,
-    id: makeId('undo'),
-    createdAt: Date.now(),
-  }
-  const list = map[record.windowId] ? [...map[record.windowId]] : []
-  list.unshift(entry)
-  map[record.windowId] = list.slice(0, MAX_UNDO_PER_WINDOW)
-  await chrome.storage.session.set({ [STORAGE_KEYS.SESSION_UNDOS]: map })
-  return entry
 }
 
 export async function getAuditLog(): Promise<AuditEntry[]> {
@@ -122,69 +103,21 @@ export async function appendAudit(entry: Omit<AuditEntry, 'id' | 'ts'>): Promise
   return item
 }
 
-export async function applyPresetToSpace(
-  windowId: number,
-  presetId: string | null,
-  actor: 'user' | 'agent' = 'user'
-): Promise<{ binding: SpaceBinding | null; undo: UndoRecord }> {
-  const [bindings, presets] = await Promise.all([getBindings(), getPresets()])
-  const prev = bindings[windowId] ? clone(bindings[windowId]) : null
-  const prevRevision = prev?.revision ?? 0
+export type SyncRules = (change?: { windowId: number; binding: SpaceBinding | null }) => Promise<{
+  ok: boolean
+  error?: string
+  coveredTabsByWindow: Record<number, number[]>
+}>
 
-  if (presetId === null) {
-    delete bindings[windowId]
-    await setBindings(bindings)
-    const undo = await pushUndo({
-      windowId,
-      actor,
-      summary: '解除环境绑定',
-      prevBinding: prev,
-      prevRevision,
-    })
-    return { binding: null, undo }
-  }
+type Patch = Partial<Pick<SpaceBinding, 'alias' | 'paused' | 'headers' | 'filter' | 'color' | 'shortName' | 'presetId'>>
+type Change = { patch: Patch; summary?: string } | { presetId: string | null } | { undoId?: string }
 
-  const preset = presets.find((p) => p.id === presetId)
-  if (!preset) {
-    throw new Error(`未找到预设: ${presetId}`)
-  }
-
-  const next: SpaceBinding = {
-    windowId,
-    alias: prev?.alias || `Space ${windowId.toString().slice(-2)}`,
-    presetId: preset.id,
-    shortName: preset.shortName || deriveShortName(preset.name),
-    color: preset.color || LANE_COLORS[0].hex,
-    paused: false,
-    headers: clone(preset.headers),
-    filter: clone(preset.filter),
-    revision: prevRevision + 1,
-    updatedAt: Date.now(),
-    updatedBy: actor,
-  }
-
-  bindings[windowId] = next
-  await setBindings(bindings)
-  const undo = await pushUndo({
-    windowId,
-    actor,
-    summary: `切换到预设 ${preset.name}`,
-    prevBinding: prev,
-    prevRevision,
-  })
-  return { binding: next, undo }
-}
-
-export async function updateSpaceBinding(
-  windowId: number,
-  patch: Partial<Pick<SpaceBinding, 'alias' | 'paused' | 'headers' | 'filter' | 'color' | 'shortName' | 'presetId'>>,
-  actor: 'user' | 'agent' = 'user',
-  summary = '更新 Space 配置'
-): Promise<{ binding: SpaceBinding; undo: UndoRecord }> {
-  const bindings = await getBindings()
-  const prev = bindings[windowId] ? clone(bindings[windowId]) : null
-  const prevRevision = prev?.revision ?? 0
-
+export async function changeSpace(windowId: number, change: Change, actor: 'user' | 'agent', syncRules: SyncRules) {
+  const [bindings, undos, revisions] = await Promise.all([getBindings(), getUndoMap(), getRevisions()])
+  const prev = bindings[windowId] ?? null
+  const prevRevision = prev?.revision ?? revisions[windowId] ?? 0
+  const revision = prevRevision + 1
+  const stack = undos[windowId] ?? []
   const base: SpaceBinding = prev ?? {
     windowId,
     alias: `Space ${windowId.toString().slice(-2)}`,
@@ -195,68 +128,86 @@ export async function updateSpaceBinding(
     headers: [],
     filter: { mode: 'domains', domains: [] },
     revision: 0,
-    updatedAt: Date.now(),
+    updatedAt: 0,
     updatedBy: actor,
   }
-
-  const next: SpaceBinding = {
-    ...base,
-    ...patch,
-    windowId,
-    revision: prevRevision + 1,
-    updatedAt: Date.now(),
-    updatedBy: actor,
-  }
-
-  bindings[windowId] = next
-  await setBindings(bindings)
-  const undo = await pushUndo({
-    windowId,
-    actor,
-    summary,
-    prevBinding: prev,
-    prevRevision,
-  })
-  return { binding: next, undo }
-}
-
-export async function undoSpaceChange(
-  windowId: number,
-  undoId?: string
-): Promise<{ binding: SpaceBinding | null; undone: UndoRecord }> {
-  const [map, bindings] = await Promise.all([getUndoMap(), getBindings()])
-  const list = map[windowId] || []
-  const idx = undoId ? list.findIndex((u) => u.id === undoId) : 0
-  if (idx < 0 || !list[idx]) {
-    throw new Error('当前 Space 没有可撤销的变更')
-  }
-
-  const target = list[idx]
-  const currentRevision = bindings[windowId]?.revision ?? 0
-
-  if (target.prevBinding) {
-    bindings[windowId] = {
-      ...clone(target.prevBinding),
-      revision: currentRevision + 1,
-      updatedAt: Date.now(),
+  let binding: SpaceBinding | null
+  let undo: UndoRecord
+  if ('patch' in change || 'presetId' in change) {
+    let summary: string
+    if ('patch' in change) {
+      binding = { ...base, ...change.patch, windowId }
+      summary = change.summary ?? '更新 Space 配置'
+    } else if (change.presetId === null) {
+      binding = null
+      summary = '解除环境绑定'
+    } else {
+      const preset = (await getPresets()).find((p) => p.id === change.presetId)
+      if (!preset) throw new Error('未找到预设')
+      binding = {
+        ...base,
+        presetId: preset.id,
+        shortName: preset.shortName || deriveShortName(preset.name),
+        color: preset.color,
+        paused: false,
+        headers: preset.headers,
+        filter: preset.filter,
+      }
+      summary = `切换到预设 ${preset.name}`
     }
+    undo = {
+      id: makeId('undo'),
+      windowId,
+      actor,
+      summary,
+      prevBinding: prev,
+      prevRevision,
+      appliedRevision: revision,
+      createdAt: Date.now(),
+    }
+    undos[windowId] = [undo, ...stack].slice(0, MAX_UNDO_PER_WINDOW)
+  } else {
+    undo = stack[0]
+    if (!undo || (change.undoId && change.undoId !== undo.id) || undo.appliedRevision !== prevRevision) {
+      throw new Error('没有可撤销的最新变更，或当前版本已变化')
+    }
+    if (actor === 'agent' && undo.actor !== 'agent') throw new Error('Agent 只能撤销最近一次 Agent 变更')
+    binding = undo.prevBinding
+    undos[windowId] = stack.slice(1)
+    if (undos[windowId][0]) undos[windowId][0].appliedRevision = revision
+  }
+
+  if (binding) {
+    binding = { ...binding, revision, updatedAt: Date.now(), updatedBy: actor }
+    if (!binding.paused) {
+      const { warnings } = parseDomainFilter(binding.filter)
+      if (warnings.length) throw new Error(warnings.join('，'))
+    }
+    bindings[windowId] = binding
   } else {
     delete bindings[windowId]
   }
+  if (actor === 'agent') assertAgentChange(prev, binding, await getAgentPolicy(), windowId)
+  revisions[windowId] = revision
 
-  list.splice(idx, 1)
-  map[windowId] = list
-  await Promise.all([
-    setBindings(bindings),
-    chrome.storage.session.set({ [STORAGE_KEYS.SESSION_UNDOS]: map }),
-  ])
-
-  return { binding: bindings[windowId] ?? null, undone: target }
+  const sync = await syncRules({ windowId, binding })
+  if (!sync.ok) throw new Error(sync.error || '规则更新失败')
+  try {
+    await chrome.storage.session.set({
+      [STORAGE_KEYS.SESSION_BINDINGS]: bindings,
+      [STORAGE_KEYS.SESSION_REVISIONS]: revisions,
+      [STORAGE_KEYS.SESSION_UNDOS]: undos,
+    })
+  } catch (err) {
+    await syncRules()
+    throw err
+  }
+  const coveredTabs = sync.coveredTabsByWindow[windowId]?.length ?? 0
+  const ruleState = !binding ? 'off' : binding.paused ? 'paused' : coveredTabs ? 'installed' : 'pending'
+  return { binding, undo, revision, coveredTabs, ruleState }
 }
 
-export async function savePresetRecord(
-  input: Omit<Preset, 'id' | 'updatedAt'> & { id?: string }
-): Promise<Preset[]> {
+export async function savePresetRecord(input: Omit<Preset, 'id' | 'updatedAt'> & { id?: string }): Promise<Preset[]> {
   const presets = await getPresets()
   const now = Date.now()
   const id = input.id || makeId('preset')
@@ -294,17 +245,22 @@ export async function importPresetRecords(incoming: Preset[]): Promise<Preset[]>
 }
 
 export async function pruneStaleWindows(openWindowIds: Set<number>): Promise<boolean> {
-  const bindings = await getBindings()
+  const keys = [STORAGE_KEYS.SESSION_BINDINGS, STORAGE_KEYS.SESSION_REVISIONS, STORAGE_KEYS.SESSION_UNDOS]
+  const state = await chrome.storage.session.get(keys)
   let changed = false
-  for (const key of Object.keys(bindings)) {
-    const id = Number(key)
-    if (!openWindowIds.has(id)) {
-      delete bindings[id]
-      changed = true
+  for (const key of keys) {
+    const entries = state[key] as Record<string, unknown> | undefined
+    if (!entries) continue
+    for (const id of Object.keys(entries)) {
+      if (!openWindowIds.has(Number(id))) {
+        delete entries[id]
+        changed = true
+      }
     }
   }
-  if (changed) {
-    await setBindings(bindings)
-  }
+  if (changed) await chrome.storage.session.set(state)
+  const policy = await getAgentPolicy()
+  const allowedWindowIds = policy.allowedWindowIds.filter((id) => openWindowIds.has(id))
+  if (allowedWindowIds.length !== policy.allowedWindowIds.length) await saveAgentPolicy({ allowedWindowIds })
   return changed
 }

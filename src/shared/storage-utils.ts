@@ -34,12 +34,21 @@ export function maskValue(value: string): string {
 export function makeCookieKey(c: {
   storeId: string
   partitionTopLevelSite?: string
+  hasCrossSiteAncestor?: boolean
   domain: string
   hostOnly: boolean
   path: string
   name: string
 }): string {
-  return [c.storeId, c.partitionTopLevelSite || '', c.domain, c.hostOnly ? '1' : '0', c.path, c.name].join('|')
+  return JSON.stringify([
+    c.storeId,
+    c.partitionTopLevelSite,
+    c.hasCrossSiteAncestor,
+    c.domain,
+    c.hostOnly,
+    c.path,
+    c.name,
+  ])
 }
 
 export function tryFormatJson(value: string): { isJson: boolean; formatted: string } {
@@ -133,13 +142,11 @@ export function redactSiteSummaryForAgent(params: {
       key: e.key,
       size: e.size,
       sensitive: e.sensitive,
-      valuePreview: e.sensitive ? '[REDACTED]' : e.value.slice(0, 120),
     })),
     sessionStorageKeys: params.sessionStorage.map((e) => ({
       key: e.key,
       size: e.size,
       sensitive: e.sensitive,
-      valuePreview: e.sensitive ? '[REDACTED]' : e.value.slice(0, 120),
     })),
   }
 }

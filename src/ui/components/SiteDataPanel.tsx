@@ -14,7 +14,14 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { maskValue, tryDecodeJwt, tryFormatJson } from '../../shared/storage-utils'
-import type { CookieItem, SiteDataSnapshot, SiteDiffResult, SpaceSummary, StorageEntry } from '../../shared/types'
+import type {
+  CookieItem,
+  SiteDataSnapshot,
+  SiteDiffResult,
+  SiteTarget,
+  SpaceSummary,
+  StorageEntry,
+} from '../../shared/types'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
 import { ToastBanner } from './Primitives'
 
@@ -32,8 +39,47 @@ export function SiteDataPanel({
   initialTabId: number | null
   compact?: boolean
 }) {
-  const [selectedTabId, setSelectedTabId] = useState<number | null>(initialTabId ?? space?.activeTabId ?? null)
+  const [picked, setPicked] = useState<{ windowId: number; tabId: number } | null>(null)
   const [storeTab, setStoreTab] = useState<StoreTab>('cookies')
+  if (!space) return null
+  const tabs = space.tabs.filter((t) => t.origin)
+  const preferred = picked?.windowId === space.windowId ? picked.tabId : initialTabId
+  const tab = tabs.find((t) => t.id === preferred) ?? tabs.find((t) => t.active) ?? tabs[0]
+  if (!tab) return <div className="p-3 text-xs text-slate-500">当前 Space 没有可读取的 HTTP(S) 页面</div>
+  return (
+    <TabData
+      key={`${space.windowId}:${tab.id}:${tab.url}`}
+      windowId={space.windowId}
+      selectedTabId={tab.id}
+      setSelectedTabId={(tabId) => setPicked({ windowId: space.windowId, tabId })}
+      httpTabsInSpace={tabs}
+      allSpaces={allSpaces}
+      compact={compact}
+      storeTab={storeTab}
+      setStoreTab={setStoreTab}
+    />
+  )
+}
+
+function TabData({
+  windowId,
+  selectedTabId,
+  setSelectedTabId,
+  httpTabsInSpace,
+  allSpaces,
+  compact,
+  storeTab,
+  setStoreTab,
+}: {
+  windowId: number
+  selectedTabId: number
+  setSelectedTabId: (id: number) => void
+  httpTabsInSpace: SpaceSummary['tabs']
+  allSpaces: SpaceSummary[]
+  compact: boolean
+  storeTab: StoreTab
+  setStoreTab: (tab: StoreTab) => void
+}) {
   const [sessionCookieOnly, setSessionCookieOnly] = useState(false)
   const [search, setSearch] = useState('')
   const [data, setData] = useState<SiteDataSnapshot | null>(null)
@@ -57,27 +103,37 @@ export function SiteDataPanel({
   const [diffTargetTabId, setDiffTargetTabId] = useState<number | null>(null)
   const [diffResult, setDiffResult] = useState<SiteDiffResult | null>(null)
 
-  const httpTabsInSpace = useMemo(
-    () => (space?.tabs || []).filter((t) => Boolean(t.origin)),
-    [space]
-  )
-
-  useEffect(() => {
-    const nextTab = initialTabId ?? space?.activeTabId ?? httpTabsInSpace[0]?.id ?? null
-    setSelectedTabId(nextTab)
-    setSelectedKey(null)
-    setDiffResult(null)
-  }, [space?.windowId, initialTabId])
+  const target: SiteTarget | null =
+    data &&
+    data.windowId === windowId &&
+    data.tabId === selectedTabId &&
+    data.origin &&
+    data.storeId &&
+    data.documentId &&
+    !loading
+      ? {
+          windowId,
+          tabId: selectedTabId,
+          url: data.url,
+          origin: data.origin,
+          storeId: data.storeId,
+          documentId: data.documentId,
+        }
+      : null
 
   const loadData = useCallback(async () => {
-    if (!selectedTabId) {
-      setData(null)
-      return
-    }
+    setData(null)
+    setRevealed({})
+    setSelectedKey(null)
+    setDiffResult(null)
+    setCreating(false)
+    setNewKey('')
+    setNewVal('')
     setLoading(true)
     try {
       const snap = await sendRuntimeMessage<SiteDataSnapshot>({
         type: 'GET_SITE_DATA',
+        windowId,
         tabId: selectedTabId,
       })
       setData(snap)
@@ -86,7 +142,7 @@ export function SiteDataPanel({
     } finally {
       setLoading(false)
     }
-  }, [selectedTabId])
+  }, [selectedTabId, windowId])
 
   useEffect(() => {
     void loadData()
@@ -96,7 +152,11 @@ export function SiteDataPanel({
     const list = data?.cookies || []
     return list.filter((c) => {
       if (sessionCookieOnly && !c.session) return false
-      if (search && !c.name.toLowerCase().includes(search.toLowerCase()) && !c.domain.toLowerCase().includes(search.toLowerCase())) {
+      if (
+        search &&
+        !c.name.toLowerCase().includes(search.toLowerCase()) &&
+        !c.domain.toLowerCase().includes(search.toLowerCase())
+      ) {
         return false
       }
       return true
@@ -136,35 +196,24 @@ export function SiteDataPanel({
   }
 
   const handleSaveSelected = async () => {
-    if (!selectedTabId) return
+    if (!target) return
     try {
       if (selectedCookie) {
         const snap = await sendRuntimeMessage<SiteDataSnapshot>({
           type: 'SET_COOKIE',
-          tabId: selectedTabId,
-          cookie: {
-            name: selectedCookie.name,
-            value: editValue,
-            domain: selectedCookie.domain,
-            hostOnly: selectedCookie.hostOnly,
-            path: selectedCookie.path,
-            secure: selectedCookie.secure,
-            httpOnly: selectedCookie.httpOnly,
-            sameSite: selectedCookie.sameSite as chrome.cookies.SameSiteStatus,
-            expirationDate: selectedCookie.expirationDate,
-            partitionTopLevelSite: selectedCookie.partitionTopLevelSite,
-          },
+          target,
+          cookieKey: selectedCookie.key,
+          cookie: { name: selectedCookie.name, value: editValue },
         })
         setData(snap)
         setToast({ msg: `已更新 Cookie: ${selectedCookie.name}`, tone: 'info' })
       } else if (selectedStorage) {
         const snap = await sendRuntimeMessage<SiteDataSnapshot>({
           type: 'SET_WEB_STORAGE',
-          tabId: selectedTabId,
+          target,
           area: storeTab === 'local' ? 'local' : 'session',
           key: selectedStorage.key,
           value: editValue,
-          expectedOrigin: data?.origin || undefined,
         })
         setData(snap)
         setToast({ msg: `已更新 ${selectedStorage.key}`, tone: 'info' })
@@ -175,19 +224,12 @@ export function SiteDataPanel({
   }
 
   const handleDeleteCookie = async (c: CookieItem) => {
-    if (!selectedTabId) return
+    if (!target) return
     try {
       const snap = await sendRuntimeMessage<SiteDataSnapshot>({
         type: 'DELETE_COOKIE',
-        tabId: selectedTabId,
-        cookie: {
-          name: c.name,
-          domain: c.domain,
-          path: c.path,
-          secure: c.secure,
-          storeId: c.storeId,
-          partitionTopLevelSite: c.partitionTopLevelSite,
-        },
+        target,
+        cookieKey: c.key,
       })
       setData(snap)
       if (selectedKey === c.key) setSelectedKey(null)
@@ -198,14 +240,13 @@ export function SiteDataPanel({
   }
 
   const handleDeleteStorage = async (entry: StorageEntry) => {
-    if (!selectedTabId) return
+    if (!target) return
     try {
       const snap = await sendRuntimeMessage<SiteDataSnapshot>({
         type: 'DELETE_WEB_STORAGE',
-        tabId: selectedTabId,
+        target,
         area: storeTab === 'local' ? 'local' : 'session',
         key: entry.key,
-        expectedOrigin: data?.origin || undefined,
       })
       setData(snap)
       if (selectedKey === entry.key) setSelectedKey(null)
@@ -216,23 +257,22 @@ export function SiteDataPanel({
   }
 
   const handleCreate = async () => {
-    if (!selectedTabId || !newKey.trim()) return
+    if (!target || !newKey.trim()) return
     try {
       if (storeTab === 'cookies') {
         const snap = await sendRuntimeMessage<SiteDataSnapshot>({
           type: 'SET_COOKIE',
-          tabId: selectedTabId,
-          cookie: { name: newKey.trim(), value: newVal, path: '/', hostOnly: true },
+          target,
+          cookie: { name: newKey.trim(), value: newVal },
         })
         setData(snap)
       } else {
         const snap = await sendRuntimeMessage<SiteDataSnapshot>({
           type: 'SET_WEB_STORAGE',
-          tabId: selectedTabId,
+          target,
           area: storeTab,
           key: newKey.trim(),
           value: newVal,
-          expectedOrigin: data?.origin || undefined,
         })
         setData(snap)
       }
@@ -273,7 +313,11 @@ export function SiteDataPanel({
   }
 
   const activeDetailValue = selectedCookie ? selectedCookie.value : selectedStorage ? selectedStorage.value : ''
-  const activeDetailSensitive = selectedCookie ? selectedCookie.sensitive : selectedStorage ? selectedStorage.sensitive : false
+  const activeDetailSensitive = selectedCookie
+    ? selectedCookie.sensitive
+    : selectedStorage
+      ? selectedStorage.sensitive
+      : false
   const activeDetailId = selectedCookie ? selectedCookie.key : selectedStorage ? selectedStorage.key : ''
   const isDetailRevealed = !activeDetailSensitive || Boolean(revealed[activeDetailId])
   const jsonInfo = useMemo(() => tryFormatJson(editValue), [editValue])
@@ -304,16 +348,19 @@ export function SiteDataPanel({
               ))}
             </select>
           )}
-          {compact && data?.origin && (
-            <span className="truncate text-[11px] text-slate-600">{data.origin}</span>
-          )}
+          {compact && data?.origin && <span className="truncate text-[11px] text-slate-600">{data.origin}</span>}
         </div>
 
         <div className="flex items-center gap-1.5">
           <button type="button" className="ego-btn !px-2 !py-1" onClick={() => void loadData()} title="重新读取">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
-          <button type="button" className="ego-btn !px-2 !py-1" onClick={() => setCreating((v) => !v)}>
+          <button
+            type="button"
+            className="ego-btn !px-2 !py-1"
+            disabled={!target}
+            onClick={() => setCreating((v) => !v)}
+          >
             <Plus className="h-3.5 w-3.5" /> 新建
           </button>
           {!compact && comparableTabs.length > 0 && (
@@ -338,6 +385,10 @@ export function SiteDataPanel({
               key={id}
               type="button"
               onClick={() => {
+                setRevealed({})
+                setCreating(false)
+                setNewKey('')
+                setNewVal('')
                 setStoreTab(id)
                 setSelectedKey(null)
                 setDiffResult(null)
@@ -383,7 +434,8 @@ export function SiteDataPanel({
           <>
             <Globe className="h-3.5 w-3.5 shrink-0" />
             <span>
-              同 Profile 跨 Space 共享：修改同源 {storeTab === 'cookies' ? 'Cookie' : 'localStorage'} 会同步影响其他打开该站点的 Space。
+              同 Profile 跨 Space 共享：修改同源 {storeTab === 'cookies' ? 'Cookie' : 'localStorage'}{' '}
+              会同步影响其他打开该站点的 Space。
             </span>
           </>
         )}
@@ -456,9 +508,7 @@ export function SiteDataPanel({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate text-[12px] font-medium text-slate-900">{c.name}</span>
-                          {c.session && (
-                            <span className="rounded bg-sky-100 px-1 text-[10px] text-sky-700">会话</span>
-                          )}
+                          {c.session && <span className="rounded bg-sky-100 px-1 text-[10px] text-sky-700">会话</span>}
                           {c.httpOnly && (
                             <span className="rounded bg-slate-100 px-1 text-[10px] text-slate-600">HttpOnly</span>
                           )}
@@ -484,7 +534,11 @@ export function SiteDataPanel({
                           onClick={() => void handleCopy(c.key, c.value)}
                           title="复制值"
                         >
-                          {copiedId === c.key ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                          {copiedId === c.key ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
                         </button>
                         <button
                           type="button"
@@ -540,7 +594,11 @@ export function SiteDataPanel({
                         onClick={() => void handleCopy(entry.key, entry.value)}
                         title="复制值"
                       >
-                        {copiedId === entry.key ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copiedId === entry.key ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
                       </button>
                       <button
                         type="button"
@@ -570,7 +628,10 @@ export function SiteDataPanel({
                       {selectedCookie && (
                         <div className="mt-0.5 text-[11px] text-slate-500">
                           {selectedCookie.domain}
-                          {selectedCookie.path} · {selectedCookie.session ? '会话期' : new Date((selectedCookie.expirationDate || 0) * 1000).toLocaleString()}
+                          {selectedCookie.path} ·{' '}
+                          {selectedCookie.session
+                            ? '会话期'
+                            : new Date((selectedCookie.expirationDate || 0) * 1000).toLocaleString()}
                         </div>
                       )}
                     </div>
@@ -589,7 +650,11 @@ export function SiteDataPanel({
                         className="ego-btn !px-2 !py-1"
                         onClick={() => void handleCopy('detail', activeDetailValue)}
                       >
-                        {copiedId === 'detail' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copiedId === 'detail' ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
                       </button>
                     </div>
                   </div>
@@ -623,7 +688,9 @@ export function SiteDataPanel({
                         type="button"
                         onClick={() => setValueView('raw')}
                         className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] ${
-                          valueView === 'raw' ? 'border-sky-400 bg-sky-50 text-sky-900' : 'border-slate-200 bg-white text-slate-600'
+                          valueView === 'raw'
+                            ? 'border-sky-400 bg-sky-50 text-sky-900'
+                            : 'border-slate-200 bg-white text-slate-600'
                         }`}
                       >
                         编辑原文
@@ -633,7 +700,9 @@ export function SiteDataPanel({
                           type="button"
                           onClick={() => setValueView('json')}
                           className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] ${
-                            valueView === 'json' ? 'border-sky-400 bg-sky-50 text-sky-900' : 'border-slate-200 bg-white text-slate-600'
+                            valueView === 'json'
+                              ? 'border-sky-400 bg-sky-50 text-sky-900'
+                              : 'border-slate-200 bg-white text-slate-600'
                           }`}
                         >
                           JSON 格式化
@@ -644,7 +713,9 @@ export function SiteDataPanel({
                           type="button"
                           onClick={() => setValueView('jwt')}
                           className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] ${
-                            valueView === 'jwt' ? 'border-sky-400 bg-sky-50 text-sky-900' : 'border-slate-200 bg-white text-slate-600'
+                            valueView === 'jwt'
+                              ? 'border-sky-400 bg-sky-50 text-sky-900'
+                              : 'border-slate-200 bg-white text-slate-600'
                           }`}
                         >
                           JWT 解码
@@ -705,7 +776,9 @@ export function SiteDataPanel({
                 </>
               ) : (
                 <div className="flex h-full min-h-[220px] items-center justify-center text-center text-[12px] text-slate-400">
-                  在左侧点击任意一项<br />查看完整值（支持 JSON / JWT）与编辑
+                  在左侧点击任意一项
+                  <br />
+                  查看完整值（支持 JSON / JWT）与编辑
                 </div>
               )}
             </div>
@@ -747,17 +820,34 @@ export function SiteDataPanel({
               ) : (
                 <div className="ego-scroll max-h-[180px] flex flex-col gap-1">
                   {diffResult.items.map((item) => (
-                    <div key={item.key} className="rounded-lg border border-slate-200 bg-white/80 px-2 py-1 text-[11px]">
+                    <div
+                      key={item.key}
+                      className="rounded-lg border border-slate-200 bg-white/80 px-2 py-1 text-[11px]"
+                    >
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-slate-900">{item.key}</span>
                         <span className="rounded bg-slate-100 px-1.5 text-[10px] text-slate-600">
-                          {item.status === 'only_left' ? '仅左侧有' : item.status === 'only_right' ? '仅右侧有' : '值不同'}
+                          {item.status === 'only_left'
+                            ? '仅左侧有'
+                            : item.status === 'only_right'
+                              ? '仅右侧有'
+                              : '值不同'}
                         </span>
                       </div>
                       <div className="mt-0.5 text-slate-600">
-                        左：{item.leftValue === undefined ? '—' : item.sensitive ? maskValue(item.leftValue) : item.leftValue.slice(0, 80)}
+                        左：
+                        {item.leftValue === undefined
+                          ? '—'
+                          : item.sensitive
+                            ? maskValue(item.leftValue)
+                            : item.leftValue.slice(0, 80)}
                         <br />
-                        右：{item.rightValue === undefined ? '—' : item.sensitive ? maskValue(item.rightValue) : item.rightValue.slice(0, 80)}
+                        右：
+                        {item.rightValue === undefined
+                          ? '—'
+                          : item.sensitive
+                            ? maskValue(item.rightValue)
+                            : item.rightValue.slice(0, 80)}
                       </div>
                     </div>
                   ))}

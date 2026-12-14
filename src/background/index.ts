@@ -4,16 +4,18 @@ import { controlledOpenUrl } from './controlled-open'
 import { NativeBridgeController } from './native-bridge'
 import {
   deleteCookieForTab,
-  deleteWebStorageInTab,
   diffSiteDataBetweenTabs,
   readSiteData,
   setCookieForTab,
-  setWebStorageInTab,
+  updateWebStorage,
   sniffPageDomains,
 } from './site-data'
 import {
   appendAudit,
-  applyPresetToSpace,
+  changeSpace,
+  serialize,
+  getRevisions,
+  type SyncRules,
   deletePresetRecord,
   getAgentPolicy,
   getAuditLog,
@@ -24,14 +26,11 @@ import {
   pruneStaleWindows,
   saveAgentPolicy,
   savePresetRecord,
-  undoSpaceChange,
-  updateSpaceBinding,
 } from './state'
 
 const CONTEXT_MENU_OPEN_LINK = 'egoheader-open-link-in-space'
 
-let syncInFlight: Promise<SyncResult> | null = null
-let syncRerunRequested = false
+let syncQueued = false
 let lastCoveredTabsByWindow: Record<number, number[]> = {}
 let lastSyncError: string | null = null
 
@@ -52,7 +51,42 @@ function safeOrigin(url?: string): string | null {
   }
 }
 
-async function runSyncOnce(): Promise<SyncResult> {
+function ruleSignature(rule: chrome.declarativeNetRequest.Rule) {
+  const { tabIds, requestDomains, resourceTypes, urlFilter } = rule.condition
+  return JSON.stringify([
+    rule.id,
+    rule.priority ?? 1,
+    rule.action.type,
+    rule.action.requestHeaders?.map((h) => [h.header.toLowerCase(), h.operation, h.value]),
+    tabIds?.slice().sort(),
+    requestDomains?.slice().sort(),
+    resourceTypes?.slice().sort(),
+    urlFilter,
+    rule.condition.isUrlFilterCaseSensitive ?? false,
+  ])
+}
+
+type Rule = chrome.declarativeNetRequest.Rule
+
+function sameRules(expected: Rule[], actual: Rule[]) {
+  const signatures = new Set(expected.map(ruleSignature))
+  return actual.length === signatures.size && actual.every((rule) => signatures.has(ruleSignature(rule)))
+}
+
+async function replaceRules(previous: Rule[], next: Rule[]) {
+  if (sameRules(next, previous)) return
+  const dnr = chrome.declarativeNetRequest
+  await dnr.updateSessionRules({ removeRuleIds: previous.map((r) => r.id), addRules: next })
+  try {
+    const verified = await dnr.getSessionRules()
+    if (!sameRules(next, verified)) throw new Error('浏览器规则回读不一致')
+  } catch (err) {
+    await dnr.updateSessionRules({ removeRuleIds: next.map((r) => r.id), addRules: previous })
+    throw err
+  }
+}
+
+export async function scheduleSync(change?: Parameters<SyncRules>[0]): Promise<SyncResult> {
   try {
     const windows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] })
     const openWindowIds = new Set<number>()
@@ -66,27 +100,43 @@ async function runSyncOnce(): Promise<SyncResult> {
         .filter((id): id is number => typeof id === 'number' && id >= 0)
     }
 
-    await pruneStaleWindows(openWindowIds)
+    if (!change) await pruneStaleWindows(openWindowIds)
     const bindings = await getBindings()
+    if (change) {
+      if (!openWindowIds.has(change.windowId)) throw new Error('目标 Space 已关闭')
+      if (change.binding) bindings[change.windowId] = change.binding
+      else delete bindings[change.windowId]
+    }
     const compiled = compileSessionRules(bindings, tabsByWindow)
 
     const existing = await chrome.declarativeNetRequest.getSessionRules()
-    await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: existing.map((r) => r.id),
-      addRules: compiled.rules,
-    })
-
-    // Read-back verification
-    const verified = await chrome.declarativeNetRequest.getSessionRules()
-    lastCoveredTabsByWindow = compiled.coveredTabsByWindow
+    let installed = compiled.rules
     lastSyncError = null
+    try {
+      await replaceRules(existing, installed)
+    } catch (err) {
+      if (!change || (change.binding && !change.binding.paused)) throw err
+      // Stop this window without rebuilding other windows from rejected input.
+      const stop = new Set(tabsByWindow[change.windowId])
+      installed = existing.flatMap((rule) => {
+        const tabIds = rule.condition.tabIds?.filter((id) => id >= 0 && !stop.has(id))
+        return tabIds?.length ? [{ ...rule, condition: { ...rule.condition, tabIds } }] : []
+      })
+      await replaceRules(existing, installed)
+      lastSyncError = '当前 Space 已停用，其他窗口仍使用原规则'
+    }
+    const coveredIds = new Set(installed.flatMap((rule) => rule.condition.tabIds ?? []))
+    lastCoveredTabsByWindow = {}
+    for (const id of openWindowIds) {
+      lastCoveredTabsByWindow[id] = tabsByWindow[id].filter((tabId) => coveredIds.has(tabId))
+    }
 
     // Update per-tab colorful badges across all normal windows
     await Promise.all(
       windows.flatMap((win) => {
         if (typeof win.id !== 'number') return []
         const binding = bindings[win.id]
-        const covered = new Set(compiled.coveredTabsByWindow[win.id] || [])
+        const covered = new Set(lastCoveredTabsByWindow[win.id] || [])
         return (win.tabs || [])
           .filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === 'number')
           .map(async (tab) => {
@@ -97,7 +147,10 @@ async function runSyncOnce(): Promise<SyncResult> {
                 await chrome.action.setBadgeText({ tabId: tab.id, text: '||' })
                 await chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: '#64748b' })
               } else if (covered.has(tab.id)) {
-                await chrome.action.setBadgeText({ tabId: tab.id, text: binding.shortName.slice(0, 4) })
+                await chrome.action.setBadgeText({
+                  tabId: tab.id,
+                  text: binding.shortName.replace(/[-_·\s]/g, '').slice(0, 4),
+                })
                 await chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: binding.color || '#0284c7' })
               } else {
                 await chrome.action.setBadgeText({ tabId: tab.id, text: '!' })
@@ -112,8 +165,8 @@ async function runSyncOnce(): Promise<SyncResult> {
 
     return {
       ok: true,
-      coveredTabsByWindow: compiled.coveredTabsByWindow,
-      ruleCount: verified.length,
+      coveredTabsByWindow: lastCoveredTabsByWindow,
+      ruleCount: installed.length,
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -127,33 +180,22 @@ async function runSyncOnce(): Promise<SyncResult> {
   }
 }
 
-export function scheduleSync(): Promise<SyncResult> {
-  if (syncInFlight) {
-    syncRerunRequested = true
-    return syncInFlight
-  }
-
-  syncInFlight = (async () => {
-    let result: SyncResult = { ok: true, coveredTabsByWindow: {}, ruleCount: 0 }
-    try {
-      do {
-        syncRerunRequested = false
-        result = await runSyncOnce()
-      } while (syncRerunRequested)
-    } finally {
-      syncInFlight = null
-    }
-    return result
-  })()
-
-  return syncInFlight
+function queueSync() {
+  if (syncQueued) return
+  syncQueued = true
+  void serialize(async () => {
+    syncQueued = false
+    await scheduleSync()
+    broadcastStateChanged()
+  })
 }
 
 async function buildSpaces(): Promise<SpaceSummary[]> {
-  const [windows, bindings, agentPolicy] = await Promise.all([
+  const [windows, bindings, agentPolicy, revisions] = await Promise.all([
     chrome.windows.getAll({ populate: true, windowTypes: ['normal'] }),
     getBindings(),
     getAgentPolicy(),
+    getRevisions(),
   ])
 
   const allowedSet = new Set(agentPolicy.allowedWindowIds)
@@ -184,6 +226,7 @@ async function buildSpaces(): Promise<SpaceSummary[]> {
         activeTabOrigin: activeTab?.origin ?? null,
         tabs,
         binding,
+        revision: binding?.revision ?? revisions[win.id] ?? 0,
         ruleInstalled: Boolean(binding && !binding.paused && covered.length > 0),
         coveredTabCount: covered.length,
         agentAllowed: allowedSet.has(win.id),
@@ -257,33 +300,38 @@ function setupContextMenus(): void {
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId !== CONTEXT_MENU_OPEN_LINK || !info.linkUrl || !tab?.windowId) return
-  void controlledOpenUrl({
-    windowId: tab.windowId,
-    url: info.linkUrl,
-    active: true,
-    syncRules: scheduleSync,
-  }).catch((err) => {
+  void serialize(() =>
+    controlledOpenUrl({
+      windowId: tab.windowId,
+      url: info.linkUrl!,
+      active: true,
+      syncRules: scheduleSync,
+    })
+  ).catch((err) => {
     console.error('[EgoHeader] controlled open from context menu failed:', err)
   })
 })
 
 // Tab & Window lifecycle listeners for automatic Space tracking
-chrome.tabs.onCreated.addListener(() => void scheduleSync())
-chrome.tabs.onRemoved.addListener(() => void scheduleSync())
-chrome.tabs.onAttached.addListener(() => void scheduleSync())
-chrome.tabs.onDetached.addListener(() => void scheduleSync())
-chrome.tabs.onReplaced.addListener(() => void scheduleSync())
-chrome.windows.onRemoved.addListener(() => void scheduleSync())
+chrome.tabs.onCreated.addListener(queueSync)
+chrome.tabs.onRemoved.addListener(queueSync)
+chrome.tabs.onAttached.addListener(queueSync)
+chrome.tabs.onDetached.addListener(queueSync)
+chrome.tabs.onReplaced.addListener(queueSync)
+chrome.windows.onRemoved.addListener(queueSync)
+chrome.tabs.onUpdated.addListener((_tabId, change) => {
+  if (change.url) broadcastStateChanged()
+})
 
 chrome.runtime.onInstalled.addListener(() => {
   setupContextMenus()
-  void scheduleSync()
+  queueSync()
   void bridge.ensureConnection()
 })
 
 chrome.runtime.onStartup.addListener(() => {
   setupContextMenus()
-  void scheduleSync()
+  queueSync()
   void bridge.ensureConnection()
 })
 
@@ -294,15 +342,14 @@ async function handleRequest(msg: RuntimeRequest): Promise<unknown> {
       return buildSnapshot(msg.windowId, msg.tabId)
 
     case 'APPLY_PRESET': {
-      const { binding, undo } = await applyPresetToSpace(msg.windowId, msg.presetId, 'user')
-      const sync = await scheduleSync()
+      const { binding, undo } = await changeSpace(msg.windowId, { presetId: msg.presetId }, 'user', scheduleSync)
       await appendAudit({
         actor: 'user',
         action: 'applyPreset',
         windowId: msg.windowId,
         spaceAlias: binding?.alias,
         summary: undo.summary,
-        ok: sync.ok,
+        ok: true,
         undoId: undo.id,
       })
       broadcastStateChanged()
@@ -310,22 +357,19 @@ async function handleRequest(msg: RuntimeRequest): Promise<unknown> {
     }
 
     case 'UPDATE_BINDING': {
-      const { binding } = await updateSpaceBinding(msg.windowId, msg.patch, 'user')
-      await scheduleSync()
+      const { binding } = await changeSpace(msg.windowId, { patch: msg.patch }, 'user', scheduleSync)
       broadcastStateChanged()
       return { binding, snapshot: await buildSnapshot(msg.windowId) }
     }
 
     case 'UNBIND_SPACE': {
-      await applyPresetToSpace(msg.windowId, null, 'user')
-      await scheduleSync()
+      await changeSpace(msg.windowId, { presetId: null }, 'user', scheduleSync)
       broadcastStateChanged()
       return buildSnapshot(msg.windowId)
     }
 
     case 'UNDO_SPACE': {
-      await undoSpaceChange(msg.windowId, msg.undoId)
-      await scheduleSync()
+      await changeSpace(msg.windowId, { undoId: msg.undoId }, 'user', scheduleSync)
       broadcastStateChanged()
       return buildSnapshot(msg.windowId)
     }
@@ -384,23 +428,20 @@ async function handleRequest(msg: RuntimeRequest): Promise<unknown> {
     }
 
     case 'GET_SITE_DATA':
-      return readSiteData(msg.tabId)
+      return readSiteData(msg.tabId, msg.windowId)
 
     case 'SET_COOKIE':
-      await setCookieForTab(msg.tabId, msg.cookie)
-      return readSiteData(msg.tabId)
+      await setCookieForTab(msg.target, msg.cookie, msg.cookieKey)
+      return readSiteData(msg.target.tabId, msg.target.windowId)
 
     case 'DELETE_COOKIE':
-      await deleteCookieForTab(msg.tabId, msg.cookie)
-      return readSiteData(msg.tabId)
+      await deleteCookieForTab(msg.target, msg.cookieKey)
+      return readSiteData(msg.target.tabId, msg.target.windowId)
 
     case 'SET_WEB_STORAGE':
-      await setWebStorageInTab(msg.tabId, msg.area, msg.key, msg.value, msg.expectedOrigin)
-      return readSiteData(msg.tabId)
-
     case 'DELETE_WEB_STORAGE':
-      await deleteWebStorageInTab(msg.tabId, msg.area, msg.key, msg.expectedOrigin)
-      return readSiteData(msg.tabId)
+      await updateWebStorage(msg.target, msg.area, msg.key, msg.type === 'SET_WEB_STORAGE' ? msg.value : null)
+      return readSiteData(msg.target.tabId, msg.target.windowId)
 
     case 'DIFF_SITE_DATA':
       return diffSiteDataBetweenTabs(msg.leftTabId, msg.rightTabId, msg.kind)
@@ -415,7 +456,7 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) =
   const msg = message as RuntimeRequest
   if (String(msg.type).startsWith('EGOHEADER_')) return false
 
-  handleRequest(msg)
+  serialize(() => handleRequest(msg))
     .then((data) => sendResponse({ ok: true, data }))
     .catch((err) =>
       sendResponse({
@@ -427,5 +468,5 @@ chrome.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) =
 })
 
 // Boot reconcile
-void scheduleSync()
+queueSync()
 void bridge.ensureConnection()

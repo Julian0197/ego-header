@@ -14,11 +14,16 @@ import {
 } from 'lucide-react'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { LANE_COLORS, deriveShortName } from '../../shared/constants'
-import { exportPresetsPayload, parseImportJson, type ImportPreview } from '../../shared/import-export'
+import {
+  exportPresetsPayload,
+  parseImportJson,
+  type ImportPreview,
+  type ExportFormat,
+} from '../../shared/import-export'
 import type { DomainFilter, ExtensionSnapshot, HeaderRow, Preset } from '../../shared/types'
 import { AgentPanel } from '../components/AgentPanel'
 import { DomainBar } from '../components/DomainBar'
-import { HeaderEditor } from '../components/HeaderEditor'
+import { HeaderEditor, type HeaderEditorHandle } from '../components/HeaderEditor'
 import { GlassSwitch, StatusPill, ToastBanner } from '../components/Primitives'
 import { SiteDataPanel } from '../components/SiteDataPanel'
 import { sendRuntimeMessage, useEgoHeader } from '../hooks/useEgoHeader'
@@ -46,6 +51,9 @@ export function DashboardApp() {
 
   // Import preview state
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('egoheader')
+  const [exportId, setExportId] = useState('')
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
@@ -69,8 +77,10 @@ export function DashboardApp() {
     binding?.alias || (selectedSpace ? `Space ${selectedSpace.windowId.toString().slice(-2)}` : '未选择 Space')
   const lastUndo = selectedSpace && snapshot ? snapshot.lastUndoByWindow[selectedSpace.windowId] : null
 
+  const editor = useRef<HeaderEditorHandle>(null)
   const applyPreset = async (presetId: string | null) => {
     if (!selectedSpace) return
+    editor.current?.cancel()
     try {
       const next = await sendRuntimeMessage<ExtensionSnapshot>({
         type: 'APPLY_PRESET',
@@ -78,16 +88,31 @@ export function DashboardApp() {
         presetId,
       })
       setSnapshot(next)
-      setToast({ msg: presetId ? '已切换泳道并即时生效' : '已关闭当前 Space 的 Header 注入', tone: 'info' })
+      const installed = next.spaces.find((s) => s.windowId === selectedSpace.windowId)?.ruleInstalled
+      setToast({
+        msg: !presetId
+          ? '已关闭当前 Space 的 Header 注入'
+          : installed
+            ? '已安装泳道规则'
+            : '已选择预设，请配置有效域名和请求头',
+        tone: presetId && !installed ? 'warn' : 'info',
+      })
     } catch (err) {
       setToast({ msg: err instanceof Error ? err.message : '操作失败', tone: 'error' })
     }
   }
 
   const patchBinding = async (
-    patch: Partial<{ alias: string; paused: boolean; headers: HeaderRow[]; filter: DomainFilter; color: string; shortName: string }>
+    patch: Partial<{
+      alias: string
+      paused: boolean
+      headers: HeaderRow[]
+      filter: DomainFilter
+      color: string
+      shortName: string
+    }>
   ) => {
-    if (!selectedSpace) return
+    if (!selectedSpace) return false
     try {
       const res = await sendRuntimeMessage<{ snapshot: ExtensionSnapshot }>({
         type: 'UPDATE_BINDING',
@@ -95,13 +120,18 @@ export function DashboardApp() {
         patch,
       })
       setSnapshot(res.snapshot)
+      return true
     } catch (err) {
       setToast({ msg: err instanceof Error ? err.message : '保存失败', tone: 'error' })
+      return false
     }
   }
 
   const handleSavePreset = async (overwriteId?: string) => {
-    if (!binding) return
+    if (!binding || (await editor.current?.flush()) === false) return
+    const latest = await sendRuntimeMessage<ExtensionSnapshot>({ type: 'GET_SNAPSHOT', windowId: binding.windowId })
+    const saved = latest.spaces.find((s) => s.windowId === binding.windowId)?.binding
+    if (!saved) return
     const name = overwriteId
       ? snapshot?.presets.find((p) => p.id === overwriteId)?.name || presetNameDraft || 'PPE 预设'
       : presetNameDraft.trim() || `${displayAlias} 预设`
@@ -113,8 +143,8 @@ export function DashboardApp() {
           name,
           shortName: deriveShortName(name),
           color: overwriteId ? binding.color : presetColorDraft,
-          headers: binding.headers,
-          filter: binding.filter,
+          headers: saved.headers,
+          filter: saved.filter,
         },
       })
       setSnapshot(next)
@@ -137,14 +167,23 @@ export function DashboardApp() {
 
   const handleExport = () => {
     if (!snapshot) return
-    const payload = exportPresetsPayload(snapshot.presets)
+    const selected = snapshot.presets.filter((p) => !exportId || p.id === exportId)
+    if (!selected.length) return
+    let payload
+    try {
+      payload = exportPresetsPayload(selected, exportFormat)
+    } catch (error) {
+      setToast({ msg: error instanceof Error ? error.message : '导出失败', tone: 'error' })
+      return
+    }
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `ego-header-presets-${new Date().toISOString().slice(0, 10)}.json`
+    a.download = `${exportFormat}-presets-${new Date().toISOString().slice(0, 10)}.json`
     a.click()
     URL.revokeObjectURL(url)
+    setExporting(false)
   }
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -167,7 +206,7 @@ export function DashboardApp() {
   }
 
   const handleControlledOpen = async () => {
-    if (!selectedSpace || !openUrl.trim()) return
+    if (!selectedSpace || !openUrl.trim() || (await editor.current?.flush()) === false) return
     try {
       await sendRuntimeMessage({
         type: 'CONTROLLED_OPEN',
@@ -190,13 +229,7 @@ export function DashboardApp() {
     )
   }
 
-  const statusTone = !binding
-    ? 'idle'
-    : binding.paused
-      ? 'paused'
-      : selectedSpace?.ruleInstalled
-        ? 'ok'
-        : 'warn'
+  const statusTone = !binding ? 'idle' : binding.paused ? 'paused' : selectedSpace?.ruleInstalled ? 'ok' : 'warn'
   const statusText = !binding
     ? '未绑定'
     : binding.paused
@@ -222,9 +255,7 @@ export function DashboardApp() {
 
           {/* Open Spaces */}
           <div className="flex flex-col gap-1.5">
-            <div className="px-1 text-[11px] font-medium text-slate-500">
-              当前 Spaces ({snapshot.spaces.length})
-            </div>
+            <div className="px-1 text-[11px] font-medium text-slate-500">当前 Spaces ({snapshot.spaces.length})</div>
             {snapshot.spaces.map((s) => {
               const active = s.windowId === selectedSpace?.windowId
               const name = s.binding?.alias || `Space ${s.windowId.toString().slice(-2)}`
@@ -234,9 +265,7 @@ export function DashboardApp() {
                   type="button"
                   onClick={() => setSelectedWindowId(s.windowId)}
                   className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left transition-all ${
-                    active
-                      ? 'border-sky-300 bg-white shadow-sm'
-                      : 'border-transparent bg-white/45 hover:bg-white/80'
+                    active ? 'border-sky-300 bg-white shadow-sm' : 'border-transparent bg-white/45 hover:bg-white/80'
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2">
@@ -274,13 +303,16 @@ export function DashboardApp() {
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="cursor-pointer border-0 bg-transparent p-1 text-slate-500 hover:text-sky-700"
-                  title="导入 ModHeader / EgoHeader JSON"
+                  title="导入 ModHeader / OpenModHeader / EgoHeader JSON"
                 >
                   <Upload className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
-                  onClick={handleExport}
+                  onClick={() => {
+                    setExportId('')
+                    setExporting((v) => !v)
+                  }}
                   className="cursor-pointer border-0 bg-transparent p-1 text-slate-500 hover:text-sky-700"
                   title="导出预设 JSON"
                 >
@@ -414,8 +446,46 @@ export function DashboardApp() {
           </div>
         </header>
 
-        <ToastBanner message={toast?.msg ?? snapshot.syncError} tone={toast?.tone ?? 'error'} onClose={() => setToast(null)} />
+        <ToastBanner
+          message={toast?.msg ?? snapshot.syncError}
+          tone={toast?.tone ?? 'error'}
+          onClose={() => setToast(null)}
+        />
 
+        {exporting && (
+          <div className="glass-card flex flex-wrap items-center gap-2 p-3">
+            <select
+              aria-label="导出格式"
+              value={exportFormat}
+              className="ego-input"
+              onChange={(e) => setExportFormat(e.target.value as ExportFormat)}
+            >
+              <option value="egoheader">EgoHeader</option>
+              <option value="modheader">ModHeader V3</option>
+              <option value="openmodheader">OpenModHeader</option>
+            </select>
+            <select
+              aria-label="导出预设"
+              className="ego-input"
+              value={exportId}
+              onChange={(e) => setExportId(e.target.value)}
+            >
+              <option value="">全部预设</option>
+              {snapshot.presets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <span className="text-xs text-amber-800">导出文件包含原始请求头值，请妥善保管。</span>
+            <button className="ego-btn" onClick={() => setExporting(false)}>
+              取消
+            </button>
+            <button className="ego-btn ego-btn-primary" onClick={handleExport}>
+              下载 JSON
+            </button>
+          </div>
+        )}
         {/* Import preview banner */}
         {importPreview && (
           <div className="glass-card flex flex-col gap-2 border-sky-200 bg-sky-50/70 p-3">
@@ -485,6 +555,7 @@ export function DashboardApp() {
                     type="button"
                     className="ego-btn"
                     onClick={async () => {
+                      editor.current?.cancel()
                       const next = await sendRuntimeMessage<ExtensionSnapshot>({
                         type: 'UNDO_SPACE',
                         windowId: selectedSpace.windowId,
@@ -561,23 +632,26 @@ export function DashboardApp() {
             {/* Live Auto-Apply Header Table */}
             <div className="glass-card flex flex-col gap-2 p-3.5">
               <div className="flex items-center justify-between">
-                <span className="text-[12px] font-semibold text-slate-800">
-                  请求头（勾选与编辑自动即时生效）
-                </span>
+                <span className="text-[12px] font-semibold text-slate-800">请求头（勾选与编辑自动即时生效）</span>
                 {selectedSpace && (
                   <button
                     type="button"
                     className="ego-btn !py-1"
-                    onClick={() => void sendRuntimeMessage({ type: 'RELOAD_ACTIVE_TAB', windowId: selectedSpace.windowId })}
+                    onClick={async () => {
+                      if ((await editor.current?.flush()) !== false)
+                        await sendRuntimeMessage({ type: 'RELOAD_ACTIVE_TAB', windowId: selectedSpace.windowId })
+                    }}
                   >
                     <RefreshCw className="h-3.5 w-3.5" /> 刷新当前 Space 活跃页
                   </button>
                 )}
               </div>
               <HeaderEditor
+                key={`${selectedSpace?.windowId}:${binding?.presetId}`}
+                ref={editor}
                 headers={binding?.headers || []}
                 isAllDomains={binding?.filter.mode === 'all'}
-                onChange={(headers) => void patchBinding({ headers })}
+                onChange={(headers) => patchBinding({ headers })}
               />
             </div>
 
@@ -589,7 +663,7 @@ export function DashboardApp() {
                 value={openUrl}
                 onChange={(e) => setOpenUrl(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && void handleControlledOpen()}
-                placeholder="在此 Space 受控打开 URL（先装好 DNR 规则再导航，保证首屏 HTML 请求 100% 命中）"
+                placeholder="输入 URL，校验主文档规则后打开，未命中会停止导航"
                 className="ego-input flex-1"
               />
               <button type="button" className="ego-btn ego-btn-primary" onClick={() => void handleControlledOpen()}>
@@ -608,11 +682,7 @@ export function DashboardApp() {
         )}
 
         {mainTab === 'agent' && (
-          <AgentPanel
-            snapshot={snapshot}
-            selectedSpace={selectedSpace}
-            onSnapshot={(next) => setSnapshot(next)}
-          />
+          <AgentPanel snapshot={snapshot} selectedSpace={selectedSpace} onSnapshot={(next) => setSnapshot(next)} />
         )}
       </main>
     </div>

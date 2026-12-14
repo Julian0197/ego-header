@@ -83,3 +83,76 @@ test('Native Host bridges Unix Socket CLI & MCP commands to extension stdio clea
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('routes only to a unique instance and surfaces ambiguity before a write', async (t) => {
+  const net = await import('node:net')
+  const { attachJsonLineReader, writeJsonLine } = await import('../native/lib/protocol.mjs')
+  const hostsDir = fs.mkdtempSync('/tmp/egoh-route-')
+  const writes = []
+  const servers = []
+  t.after(() => {
+    for (const server of servers) server.close()
+    fs.rmSync(hostsDir, { recursive: true, force: true })
+  })
+  for (const pid of [1, 2]) {
+    const server = net.createServer((socket) =>
+      attachJsonLineReader(socket, (msg) => {
+        if (msg.type === 'meta') writeJsonLine(socket, { ok: true, data: { pid } })
+        else if (msg.cmd === 'spaces.list')
+          writeJsonLine(socket, {
+            ok: true,
+            data: {
+              authorizedSpaces: [
+                { windowId: pid, alias: 'same', shortName: 'PPE-A' },
+                { windowId: pid + 10, alias: 'other', shortName: 'PPE-A' },
+              ],
+            },
+          })
+        else {
+          writes.push([pid, msg.params.space])
+          writeJsonLine(socket, { ok: true, data: { pid } })
+        }
+        socket.end()
+      })
+    )
+    servers.push(server)
+    await new Promise((resolve) => server.listen(path.join(hostsDir, pid + '.sock'), resolve))
+  }
+  await assert.rejects(sendBridgeCommand('headers.set', { space: 'same' }, { hostsDir }), { code: 'AMBIGUOUS_SPACE' })
+  await assert.rejects(sendBridgeCommand('headers.set', { space: 'PPE-A' }, { hostsDir, instancePid: 1 }), {
+    code: 'AMBIGUOUS_SPACE',
+  })
+  assert.deepEqual(writes, [])
+  await sendBridgeCommand('headers.set', { space: '2' }, { hostsDir })
+  await handleMcpRequest(
+    {
+      method: 'tools/call',
+      params: { name: 'ego_header_set', arguments: { instancePid: 2, space: 'same', headers: [] } },
+    },
+    { hostsDir }
+  )
+  assert.deepEqual(writes, [
+    [2, 2],
+    [2, 2],
+  ])
+})
+
+test('native handshake returns the same absolute launch config as mcp-config', async (t) => {
+  const { execFileSync } = await import('node:child_process')
+  const hostsDir = fs.mkdtempSync('/tmp/egoh-config-')
+  const stdin = new PassThrough(),
+    stdout = new PassThrough()
+  const host = startNativeHost({ stdin, stdout, hostsDir })
+  t.after(() => {
+    host.cleanup()
+    fs.rmSync(hostsDir, { recursive: true, force: true })
+  })
+  await new Promise((resolve) => host.server.once('listening', resolve))
+  const response = new Promise((resolve) => createNativeMessageReader(stdout, resolve))
+  writeNativeMessage(stdin, { type: 'hello' })
+  const expected = JSON.parse(
+    execFileSync(process.execPath, ['native/bin/ego-header.mjs', 'mcp-config'], { encoding: 'utf8' })
+  )
+  assert.deepEqual((await response).mcpConfig, expected)
+  assert.ok(path.isAbsolute(expected.mcpServers['ego-header'].command))
+})

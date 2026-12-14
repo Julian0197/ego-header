@@ -1,3 +1,4 @@
+import { isSensitiveHeaderName, parseDomainFilter } from './compiler'
 import { LANE_COLORS, deriveShortName, makeId } from './constants'
 import type { DomainFilter, HeaderRow, Preset } from './types'
 
@@ -14,13 +15,50 @@ export interface EgoHeaderExportPayload {
   presets: Preset[]
 }
 
-export function exportPresetsPayload(presets: Preset[]): EgoHeaderExportPayload {
-  return {
-    format: 'egoheader',
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    presets,
-  }
+export type ExportFormat = 'egoheader' | 'modheader' | 'openmodheader'
+
+// Both external formats support RE2. Restrict the conversion to patterns we can round-trip.
+function domainRegex(domain: string) {
+  const parsed = parseDomainFilter({ mode: 'domains', domains: [domain] })
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const host = parsed.requestDomains[0]
+  if (host) return '^https?://(?:[^./:?#]+\\.)*' + escape(host) + '(?::[0-9]+)?/'
+  const prefix = parsed.urlPrefixes[0]
+  if (prefix?.startsWith('||')) return '^https?://(?:[^./:?#]+\\.)*' + escape(prefix.slice(2))
+  if (prefix) return '^' + escape(prefix.slice(1))
+  throw new Error('无效的导出域名')
+}
+
+export function exportPresetsPayload(presets: Preset[], format: ExportFormat = 'egoheader') {
+  const exportedAt = new Date().toISOString()
+  if (format === 'egoheader') return { format, version: 1, exportedAt, presets } satisfies EgoHeaderExportPayload
+  const open = format === 'openmodheader'
+  const profiles = presets.map((p) => {
+    if (p.filter.mode === 'domains' && !p.filter.domains.length)
+      throw new Error(`「${p.name}」未配置域名，不能导出为全站规则`)
+    if (!open && p.headers.some((h) => h.operation !== 'set'))
+      throw new Error('ModHeader V3 不支持移除请求头，请改用 EgoHeader 或 OpenModHeader 格式')
+    const filters = (p.filter.mode === 'all' ? [] : p.filter.domains).map((domain) => ({
+      id: makeId('filter'),
+      enabled: true,
+      type: open ? 'urlRegex' : 'regex',
+      mode: 'include',
+      value: domainRegex(domain),
+      egoHeaderDomain: domain,
+    }))
+    const common = { id: p.id, name: p.name, color: p.color, enabled: true, filters }
+    if (open) return { ...common, requestHeaders: p.headers, responseHeaders: [], cookies: [], redirects: [] }
+    return { ...common, paused: false, sections: { request: { enabled: true, rules: p.headers } } }
+  })
+  if (open)
+    return {
+      app: 'OpenModHeader',
+      version: 3,
+      exportedAt,
+      profiles,
+      containsCredentials: presets.some((p) => p.headers.some((h) => isSensitiveHeaderName(h.name))),
+    }
+  return { modheader: 2, exportedAt, profiles }
 }
 
 function normalizeColor(candidate: unknown, index: number): string {
@@ -30,202 +68,133 @@ function normalizeColor(candidate: unknown, index: number): string {
   return LANE_COLORS[index % LANE_COLORS.length].hex
 }
 
-function extractDomainsFromModHeaderFilters(filters: unknown): {
-  filter: DomainFilter
-  warnings: string[]
-} {
-  const warnings: string[] = []
-  if (!Array.isArray(filters) || filters.length === 0) {
-    return { filter: { mode: 'all', domains: [] }, warnings }
-  }
+type Row = Record<string, unknown>
+function isRow(value: unknown): value is Row {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 
-  const domains: string[] = []
+function externalFilter(filters: unknown): DomainFilter {
+  if (filters === undefined || (Array.isArray(filters) && !filters.length)) return { mode: 'all', domains: [] }
+  if (!Array.isArray(filters)) throw new Error('过滤器格式无效')
+  const domains = new Set<string>()
   for (const f of filters) {
-    if (!f || typeof f !== 'object') continue
-    const item = f as Record<string, unknown>
-    if (item.enabled === false) continue
-    const type = String(item.type || '')
-    const mode = String(item.mode || 'include')
-    const val = String(item.value || '').trim()
-    if (!val) continue
-
-    if (mode !== 'include') {
-      warnings.push(`暂不支持排除过滤器 (${type}: ${val})，已跳过`)
-      continue
+    if (!isRow(f)) throw new Error('过滤器格式无效')
+    if (f.enabled === false) continue
+    const val = String(f.value ?? '').trim()
+    if (!val || (f.mode && f.mode !== 'include')) throw new Error('含排除或空过滤器')
+    let domain: string | undefined
+    if (f.type === 'domain' || f.type === 'requestDomain') domain = val.replace(/^\*\./, '')
+    if (f.type === 'url' || f.type === 'urlFilter') {
+      const wildcard = /^\*:\/\/\*\.([\w.-]+)\/\*$/.exec(val)
+      if (wildcard) domain = wildcard[1]
+      else if (/^https?:\/\/[^*]+\*?$/.test(val)) domain = val.replace(/\*$/, '')
     }
-
-    if (type === 'url' || type === 'urlFilter') {
-      const cleaned = val
-        .replace(/^\*+:\/\//, '')
-        .replace(/^\*\./, '')
-        .replace(/\/\*+$/, '')
-        .replace(/\*+/g, '')
-        .trim()
-      if (cleaned) domains.push(cleaned)
-    } else if (type === 'domain' || type === 'requestDomain') {
-      domains.push(val.replace(/^\*\./, ''))
-    } else {
-      warnings.push(`暂不支持过滤器类型 "${type}" (${val})，已跳过`)
+    if (f.type === 'urlContains') {
+      const host = /^\|\|([\w.-]+)\^$/.exec(val)
+      if (host) domain = host[1]
+      else if (/^\|https?:\/\/[^/]+\//.test(val)) domain = val.slice(1)
     }
+    if (
+      (f.type === 'regex' || f.type === 'urlRegex') &&
+      typeof f.egoHeaderDomain === 'string' &&
+      val === domainRegex(f.egoHeaderDomain)
+    )
+      domain = f.egoHeaderDomain
+    if (!domain || parseDomainFilter({ mode: 'domains', domains: [domain] }).warnings.length) {
+      throw new Error(`无法等价转换过滤器 ${String(f.type)}`)
+    }
+    domains.add(domain)
   }
+  if (!domains.size) throw new Error('缺少启用的域名过滤器')
+  return { mode: 'domains', domains: [...domains] }
+}
 
-  return {
-    filter: domains.length > 0 ? { mode: 'domains', domains: Array.from(new Set(domains)) } : { mode: 'all', domains: [] },
-    warnings,
-  }
+function parseHeaders(rows: unknown, enabled: boolean): HeaderRow[] {
+  if (!Array.isArray(rows)) throw new Error('缺少请求头列表')
+  return rows.map((h) => {
+    if (!isRow(h) || typeof h.name !== 'string' || h.requiresCredential || h.value === null)
+      throw new Error('请求头不完整或需要重新填写凭据')
+    if (h.operation && h.operation !== 'set' && h.operation !== 'remove') throw new Error('不支持此请求头操作')
+    return {
+      id: makeId('h'),
+      enabled: enabled && h.enabled !== false,
+      name: h.name,
+      value: String(h.value ?? ''),
+      operation: h.operation === 'remove' ? 'remove' : 'set',
+    }
+  })
 }
 
 export function parseImportJson(rawText: string): ImportPreview {
-  let parsed: unknown
+  let raw: unknown
   try {
-    parsed = JSON.parse(rawText)
+    raw = JSON.parse(rawText)
   } catch {
     return { sourceFormat: 'unknown', presets: [], warnings: ['JSON 解析失败，请检查文件格式'] }
   }
-
+  const obj = isRow(raw) ? raw : {}
+  const native = obj.format === 'egoheader'
+  const single = Array.isArray(obj.requestHeaders) && !('filters' in obj) && !('urlFilters' in obj) && !obj.app
+  const list = Array.isArray(raw)
+    ? raw
+    : native
+      ? obj.presets
+      : (obj.profiles ?? (obj.sections || obj.requestHeaders ? [obj] : []))
+  if (!Array.isArray(list) || !list.length)
+    return { sourceFormat: 'unknown', presets: [], warnings: ['未识别到有效的配置'] }
+  const sourceFormat =
+    native || single
+      ? 'egoheader'
+      : obj.app === 'OpenModHeader' || list.some((p) => isRow(p) && p.requestHeaders)
+        ? 'openmodheader'
+        : 'modheader'
+  const presets: Preset[] = []
   const warnings: string[] = []
-  const now = Date.now()
-
-  // 1. EgoHeader native format or single-file declarative template
-  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-    const obj = parsed as Record<string, unknown>
-
-    if (obj.format === 'egoheader' && Array.isArray(obj.presets)) {
-      const presets: Preset[] = obj.presets
-        .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
-        .map((p, idx) => {
-          const name = String(p.name || `Preset ${idx + 1}`)
-          const rawHeaders = Array.isArray(p.headers) ? p.headers : []
-          const headers: HeaderRow[] = rawHeaders
-            .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object'))
-            .map((h) => ({
-              id: makeId('h'),
-              enabled: h.enabled !== false,
-              name: String(h.name || ''),
-              value: String(h.value || ''),
-              operation: h.operation === 'remove' ? 'remove' : 'set',
-            }))
-          const rawFilter = (p.filter && typeof p.filter === 'object' ? p.filter : {}) as Record<string, unknown>
-          const filter: DomainFilter = {
-            mode: rawFilter.mode === 'all' ? 'all' : 'domains',
-            domains: Array.isArray(rawFilter.domains) ? rawFilter.domains.map(String).filter(Boolean) : [],
-          }
-          return {
-            id: makeId('preset'),
-            name,
-            shortName: String(p.shortName || deriveShortName(name)),
-            color: normalizeColor(p.color, idx),
-            headers,
-            filter,
-            updatedAt: now,
-          }
-        })
-      return { sourceFormat: 'egoheader', presets, warnings }
-    }
-
-    // Single declarative file format (e.g. spaceheaders.example.json / egoheader.json)
-    if (Array.isArray(obj.requestHeaders)) {
-      const name = String(obj.name || 'Imported Preset')
-      const headers: HeaderRow[] = (obj.requestHeaders as Record<string, unknown>[]).map((h) => ({
-        id: makeId('h'),
-        enabled: h.enabled !== false,
-        name: String(h.name || ''),
-        value: String(h.value || ''),
-        operation: h.operation === 'remove' ? 'remove' : 'set',
-      }))
-      const domains = Array.isArray(obj.origins)
-        ? obj.origins.map(String).filter(Boolean)
-        : Array.isArray(obj.domains)
-          ? obj.domains.map(String).filter(Boolean)
-          : []
-      const preset: Preset = {
-        id: makeId('preset'),
-        name,
-        shortName: deriveShortName(name),
-        color: normalizeColor(obj.color, 0),
-        headers,
-        filter: domains.length > 0 ? { mode: 'domains', domains } : { mode: 'all', domains: [] },
-        updatedAt: now,
+  list.forEach((item, i) => {
+    const p = isRow(item) ? item : {}
+    const name = String(p.name || p.title || `Profile ${i + 1}`)
+    try {
+      const sections = isRow(p.sections) ? p.sections : {}
+      const request = isRow(sections.request) ? sections.request : {}
+      const headers = parseHeaders(
+        request.rules ?? p.requestHeaders ?? p.headers,
+        request.enabled !== false && p.enabled !== false && !p.paused
+      )
+      let filter: DomainFilter
+      if (native || single) {
+        if ('filters' in p || 'urlFilters' in p || (single && 'filter' in p)) throw new Error('不支持混合过滤条件')
+        const f = isRow(p.filter) ? p.filter : {}
+        const domains = single ? (p.origins ?? p.domains) : f.domains
+        filter = {
+          mode: f.mode === 'all' || (single && domains === undefined) ? 'all' : 'domains',
+          domains: Array.isArray(domains) ? domains.map(String) : [],
+        }
+        if (parseDomainFilter(filter).warnings.length) throw new Error('无效域名')
+      } else {
+        if (('filters' in p && 'urlFilters' in p) || 'filter' in p || 'origins' in p || 'domains' in p)
+          throw new Error('多组过滤器不能合并')
+        filter = externalFilter('filters' in p ? p.filters : p.urlFilters)
+        if (
+          ['response', 'redirect', 'cookie', 'csp'].some(
+            (k) => isRow(sections[k]) && Array.isArray(sections[k].rules) && sections[k].rules.length
+          ) ||
+          [p.responseHeaders, p.cookies, p.redirects].some((items) => Array.isArray(items) && items.length)
+        ) {
+          warnings.push(`「${name}」仅导入请求头，其他规则未导入`)
+        }
       }
-      return { sourceFormat: 'egoheader', presets: [preset], warnings }
-    }
-
-    // ModHeader V3 state object: { profiles: [ { name, color, sections: { request: { rules } }, filters } ] }
-    if (Array.isArray(obj.profiles)) {
-      const presets: Preset[] = []
-      ;(obj.profiles as Record<string, unknown>[]).forEach((prof, idx) => {
-        const name = String(prof.name || `ModHeader ${idx + 1}`)
-        const sections = (prof.sections && typeof prof.sections === 'object' ? prof.sections : {}) as Record<
-          string,
-          { enabled?: boolean; rules?: Record<string, unknown>[] }
-        >
-        const reqRules = sections.request?.rules || (Array.isArray(prof.headers) ? (prof.headers as Record<string, unknown>[]) : [])
-        const headers: HeaderRow[] = reqRules.map((r) => ({
-          id: makeId('h'),
-          enabled: r.enabled !== false && sections.request?.enabled !== false,
-          name: String(r.name || ''),
-          value: String(r.value || ''),
-          operation: r.operation === 'remove' ? 'remove' : 'set',
-        }))
-        if (sections.response?.rules?.length) {
-          warnings.push(`配置 "${name}" 包含 ${sections.response.rules.length} 条响应头规则，首版未导入`)
-        }
-        if (sections.redirect?.rules?.length) {
-          warnings.push(`配置 "${name}" 包含重定向规则，首版未导入`)
-        }
-        const { filter, warnings: fWarn } = extractDomainsFromModHeaderFilters(prof.filters)
-        warnings.push(...fWarn)
-        presets.push({
-          id: makeId('preset'),
-          name,
-          shortName: deriveShortName(name),
-          color: normalizeColor(prof.color, idx),
-          headers,
-          filter,
-          updatedAt: now,
-        })
-      })
-      return { sourceFormat: 'modheader', presets, warnings }
-    }
-  }
-
-  // 2. Classic ModHeader array export: [ { title, headers: [{ name, value, enabled }], urlFilters } ]
-  if (Array.isArray(parsed)) {
-    const presets: Preset[] = []
-    parsed.forEach((entry, idx) => {
-      if (!entry || typeof entry !== 'object') return
-      const item = entry as Record<string, unknown>
-      const name = String(item.title || item.name || `Profile ${idx + 1}`)
-      const rawHeaders = Array.isArray(item.headers)
-        ? (item.headers as Record<string, unknown>[])
-        : Array.isArray(item.requestHeaders)
-          ? (item.requestHeaders as Record<string, unknown>[])
-          : []
-      const headers: HeaderRow[] = rawHeaders.map((h) => ({
-        id: makeId('h'),
-        enabled: h.enabled !== false,
-        name: String(h.name || ''),
-        value: String(h.value || ''),
-        operation: h.operation === 'remove' ? 'remove' : 'set',
-      }))
-      const { filter, warnings: fWarn } = extractDomainsFromModHeaderFilters(item.filters || item.urlFilters)
-      warnings.push(...fWarn)
       presets.push({
         id: makeId('preset'),
         name,
-        shortName: deriveShortName(name),
-        color: normalizeColor(item.color, idx),
+        shortName: String(p.shortName || deriveShortName(name)),
+        color: normalizeColor(p.color, i),
         headers,
         filter,
-        updatedAt: now,
+        updatedAt: Date.now(),
       })
-    })
-    return {
-      sourceFormat: presets.length > 0 ? 'modheader' : 'unknown',
-      presets,
-      warnings: presets.length > 0 ? warnings : ['未识别到有效的 Header 配置项'],
+    } catch (err) {
+      warnings.push(`已跳过「${name}」：${err instanceof Error ? err.message : '配置无效'}`)
     }
-  }
-
-  return { sourceFormat: 'unknown', presets: [], warnings: ['未识别的配置文件格式'] }
+  })
+  return { sourceFormat, presets, warnings }
 }

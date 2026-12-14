@@ -73,7 +73,8 @@ const TOOLS = [
   },
   {
     name: 'ego_header_open',
-    description: '在指定 Space 中先安装并校验该 Space 的 DNR 规则，再受控打开目标 HTTP(S) URL，确保首屏请求 100% 带头。',
+    description:
+      '在指定 Space 中先安装并校验该 Space 的 DNR 规则，再受控打开目标 HTTP(S) URL，未命中主文档规则时中止导航。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -86,7 +87,7 @@ const TOOLS = [
   },
   {
     name: 'ego_header_undo',
-    description: '撤销指定 Space 最近一次变更（或按 undoId 精准撤销）。',
+    description: '仅撤销指定 Space 最新的 Agent 变更，可用 undoId 核对版本。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -97,7 +98,8 @@ const TOOLS = [
   },
   {
     name: 'ego_header_site_summary',
-    description: '查看指定 Space 当前活跃页面的脱敏站点数据摘要（Cookie 数量/会话属性与非敏感 Storage 键列表，不含凭据明文）。',
+    description:
+      '查看指定 Space 当前活跃页面的脱敏站点数据摘要（Cookie 数量/会话属性与 Storage 键名及大小，不含凭据明文）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -107,6 +109,14 @@ const TOOLS = [
     },
   },
 ]
+
+for (const tool of TOOLS) {
+  tool.inputSchema.properties.instancePid = {
+    type: 'integer',
+    minimum: 1,
+    description: '由 spaces 返回的本机桥接实例 PID，用于区分重名 Space',
+  }
+}
 
 function reply(stdout, id, result) {
   stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`)
@@ -130,7 +140,7 @@ export async function handleMcpRequest(req, options = {}) {
   if (req.method === 'tools/call') {
     const name = req.params?.name
     const args = req.params?.arguments || {}
-    const callOpts = { actor: 'mcp', hostsDir: options.hostsDir }
+    const callOpts = { actor: 'mcp', hostsDir: options.hostsDir, instancePid: args.instancePid }
 
     let data
     switch (name) {
@@ -166,21 +176,13 @@ export async function handleMcpRequest(req, options = {}) {
         )
         break
       case 'ego_header_open':
-        data = await sendBridgeCommand(
-          'open',
-          { space: args.space, url: args.url, active: args.active },
-          callOpts
-        )
+        data = await sendBridgeCommand('open', { space: args.space, url: args.url, active: args.active }, callOpts)
         break
       case 'ego_header_undo':
         data = await sendBridgeCommand('undo', { space: args.space, undoId: args.undoId }, callOpts)
         break
       case 'ego_header_site_summary':
-        data = await sendBridgeCommand(
-          'site.summary',
-          { space: args.space, tabId: args.tabId },
-          callOpts
-        )
+        data = await sendBridgeCommand('site.summary', { space: args.space, tabId: args.tabId }, callOpts)
         break
       default:
         throw new Error(`Unknown tool: ${name}`)

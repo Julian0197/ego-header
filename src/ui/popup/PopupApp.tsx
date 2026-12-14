@@ -1,14 +1,8 @@
-import {
-  ArrowUpRight,
-  ExternalLink,
-  Pencil,
-  RefreshCw,
-  RotateCcw,
-} from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { ArrowUpRight, ExternalLink, Pencil, RefreshCw, RotateCcw } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DomainFilter, ExtensionSnapshot, HeaderRow } from '../../shared/types'
 import { DomainBar } from '../components/DomainBar'
-import { HeaderEditor } from '../components/HeaderEditor'
+import { HeaderEditor, type HeaderEditorHandle } from '../components/HeaderEditor'
 import { GlassSwitch, StatusPill, ToastBanner } from '../components/Primitives'
 import { SiteDataPanel } from '../components/SiteDataPanel'
 import { sendRuntimeMessage, useEgoHeader } from '../hooks/useEgoHeader'
@@ -64,8 +58,10 @@ export function PopupApp() {
     chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html?${params.toString()}`) })
   }
 
+  const editor = useRef<HeaderEditorHandle>(null)
   const applyPreset = async (presetId: string | null) => {
     if (!space) return
+    editor.current?.cancel()
     try {
       const next = await sendRuntimeMessage<ExtensionSnapshot>({
         type: 'APPLY_PRESET',
@@ -82,7 +78,7 @@ export function PopupApp() {
   const patchBinding = async (
     patch: Partial<{ alias: string; paused: boolean; headers: HeaderRow[]; filter: DomainFilter }>
   ) => {
-    if (!space) return
+    if (!space) return false
     try {
       const res = await sendRuntimeMessage<{ snapshot: ExtensionSnapshot }>({
         type: 'UPDATE_BINDING',
@@ -91,12 +87,15 @@ export function PopupApp() {
       })
       setSnapshot(res.snapshot)
       if (!('alias' in patch)) setNeedsReloadHint(true)
+      return true
     } catch (err) {
       setToast({ msg: err instanceof Error ? err.message : '保存失败', tone: 'error' })
+      return false
     }
   }
 
   const handleUndo = async () => {
+    editor.current?.cancel()
     if (!space) return
     try {
       const next = await sendRuntimeMessage<ExtensionSnapshot>({
@@ -113,12 +112,13 @@ export function PopupApp() {
 
   const handleReloadActive = async () => {
     if (!space) return
+    if ((await editor.current?.flush()) === false) return
     await sendRuntimeMessage({ type: 'RELOAD_ACTIVE_TAB', windowId: space.windowId })
     setNeedsReloadHint(false)
   }
 
   const handleControlledOpen = async () => {
-    if (!space || !openUrl.trim()) return
+    if (!space || !openUrl.trim() || (await editor.current?.flush()) === false) return
     try {
       await sendRuntimeMessage({
         type: 'CONTROLLED_OPEN',
@@ -150,13 +150,7 @@ export function PopupApp() {
     )
   }
 
-  const statusTone = !binding
-    ? 'idle'
-    : binding.paused
-      ? 'paused'
-      : space?.ruleInstalled
-        ? 'ok'
-        : 'warn'
+  const statusTone = !binding ? 'idle' : binding.paused ? 'paused' : space?.ruleInstalled ? 'ok' : 'warn'
   const statusText = !binding
     ? '未绑定'
     : binding.paused
@@ -267,7 +261,11 @@ export function PopupApp() {
         </div>
       </div>
 
-      <ToastBanner message={toast?.msg ?? snapshot.syncError} tone={toast?.tone ?? 'error'} onClose={() => setToast(null)} />
+      <ToastBanner
+        message={toast?.msg ?? snapshot.syncError}
+        tone={toast?.tone ?? 'error'}
+        onClose={() => setToast(null)}
+      />
 
       {tab === 'headers' ? (
         <>
@@ -293,10 +291,7 @@ export function PopupApp() {
                     active ? 'glass-pill-active' : 'glass-pill text-slate-700'
                   }`}
                 >
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ background: active ? '#ffffff' : preset.color }}
-                  />
+                  <span className="h-2 w-2 rounded-full" style={{ background: active ? '#ffffff' : preset.color }} />
                   {preset.name}
                 </button>
               )
@@ -306,10 +301,12 @@ export function PopupApp() {
           {/* Scrollable compact header list + domain bar */}
           <div className="ego-scroll flex min-h-0 flex-1 flex-col gap-2.5 pr-0.5">
             <HeaderEditor
+              key={`${space?.windowId}:${binding?.presetId}`}
+              ref={editor}
               compact
               headers={binding?.headers || []}
               isAllDomains={binding?.filter.mode === 'all'}
-              onChange={(headers) => void patchBinding({ headers })}
+              onChange={(headers) => patchBinding({ headers })}
             />
             <div className="glass-card p-2.5">
               <DomainBar
@@ -350,7 +347,7 @@ export function PopupApp() {
                   setOpenUrl(space.activeTabUrl)
                 }
               }}
-              title="先在当前 Space 装好规则，再导航到目标 URL，保证首屏 HTML 带头"
+              title="校验目标 URL 和主文档规则后打开，未命中会停止导航"
             >
               <ExternalLink className="h-3.5 w-3.5 text-sky-600" />
               按此环境开链接
@@ -368,12 +365,7 @@ export function PopupApp() {
         </>
       ) : (
         <div className="min-h-0 flex-1 overflow-hidden">
-          <SiteDataPanel
-            compact
-            space={space}
-            allSpaces={snapshot.spaces}
-            initialTabId={space?.activeTabId ?? null}
-          />
+          <SiteDataPanel compact space={space} allSpaces={snapshot.spaces} initialTabId={space?.activeTabId ?? null} />
         </div>
       )}
     </div>

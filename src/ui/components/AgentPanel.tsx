@@ -61,20 +61,11 @@ export function AgentPanel({
     onSnapshot(next)
   }
 
-  const mcpSnippet = JSON.stringify(
-    {
-      mcpServers: {
-        'ego-header': {
-          command: 'ego-header',
-          args: ['--mcp'],
-        },
-      },
-    },
-    null,
-    2
-  )
-
-  const cliSnippet = `ego-header spaces\nego-header set --space "${selectedSpace?.binding?.alias || selectedSpace?.windowId || 'A'}" x-tt-env=ppe_fix`
+  const mcpSnippet = bridgeStatus.mcpConfig
+  const server = mcpSnippet ? JSON.parse(mcpSnippet).mcpServers['ego-header'] : null
+  const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
+  const cli = server ? `${quote(server.command)} ${quote(server.args[0])}` : ''
+  const cliSnippet = `${cli} spaces\n${cli} set --instance ${bridgeStatus.instancePid} --space ${selectedSpace?.windowId} x-tt-env=ppe_fix`
 
   const copyText = async (kind: 'mcp' | 'cli', text: string) => {
     await navigator.clipboard.writeText(text)
@@ -82,9 +73,7 @@ export function AgentPanel({
     setTimeout(() => setCopied(null), 1500)
   }
 
-  const isCurrentAuthorized = selectedSpace
-    ? agentPolicy.allowedWindowIds.includes(selectedSpace.windowId)
-    : false
+  const isCurrentAuthorized = selectedSpace ? agentPolicy.allowedWindowIds.includes(selectedSpace.windowId) : false
 
   return (
     <div className="flex flex-col gap-3">
@@ -96,9 +85,10 @@ export function AgentPanel({
               <Plug className="h-4 w-4" />
             </div>
             <div>
-              <div className="text-[13px] font-semibold">本机桥接总开关（CLI 与 MCP 共用）</div>
+              <div className="text-[13px] font-semibold">本机桥接总开关（仅本次浏览器会话）</div>
               <div className="text-[11px] text-slate-500">
-                Native Host: <code>{bridgeStatus.hostName}</code> · ID: <code>{bridgeStatus.extensionId.slice(0, 12)}...</code>
+                Native Host: <code>{bridgeStatus.hostName}</code> · ID:{' '}
+                <code>{bridgeStatus.extensionId.slice(0, 12)}...</code>
               </div>
             </div>
           </div>
@@ -109,7 +99,12 @@ export function AgentPanel({
               text={!agentPolicy.enabled ? '未启用' : bridgeStatus.connected ? '桥接已连接' : '等待本机助手'}
             />
             {agentPolicy.enabled && (
-              <button type="button" className="ego-btn !px-2 !py-1" onClick={() => void handleReconnect()} title="重连 Native Host">
+              <button
+                type="button"
+                className="ego-btn !px-2 !py-1"
+                onClick={() => void handleReconnect()}
+                title="重连 Native Host"
+              >
                 <RefreshCw className="h-3.5 w-3.5" />
               </button>
             )}
@@ -123,17 +118,33 @@ export function AgentPanel({
 
         {bridgeStatus.lastError && agentPolicy.enabled && !bridgeStatus.connected && (
           <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-2.5 py-1.5 text-[11px] text-amber-900">
-            连接提示：{bridgeStatus.lastError}。请先在项目目录运行 <code>pnpm run install:native</code> 注册本机助手（ego lite 与 Chrome 共用同一路径）。
+            连接提示：{bridgeStatus.lastError}。请先在项目目录运行 <code>pnpm run install:native</code>{' '}
+            注册本机助手（ego lite 与 Chrome 共用同一路径）。
           </div>
         )}
 
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          <button type="button" className="ego-btn" onClick={() => void copyText('mcp', mcpSnippet)}>
+          <button
+            type="button"
+            className="ego-btn"
+            disabled={!mcpSnippet}
+            title={mcpSnippet ? '复制绝对路径配置' : '请先连接本机助手'}
+            onClick={() => mcpSnippet && void copyText('mcp', mcpSnippet)}
+          >
             {copied === 'mcp' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
             复制 MCP 配置
           </button>
-          <button type="button" className="ego-btn" onClick={() => void copyText('cli', cliSnippet)}>
-            {copied === 'cli' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Terminal className="h-3.5 w-3.5" />}
+          <button
+            type="button"
+            className="ego-btn"
+            disabled={!server || !selectedSpace}
+            onClick={() => void copyText('cli', cliSnippet)}
+          >
+            {copied === 'cli' ? (
+              <Check className="h-3.5 w-3.5 text-emerald-600" />
+            ) : (
+              <Terminal className="h-3.5 w-3.5" />
+            )}
             复制 CLI 示例命令
           </button>
         </div>
@@ -180,9 +191,7 @@ export function AgentPanel({
                     />
                     <span>{label}</span>
                     {s.binding?.shortName && (
-                      <span className="rounded bg-white/80 px-1 text-[10px] text-slate-500">
-                        {s.binding.shortName}
-                      </span>
+                      <span className="rounded bg-white/80 px-1 text-[10px] text-slate-500">{s.binding.shortName}</span>
                     )}
                   </label>
                 )
@@ -241,9 +250,7 @@ export function AgentPanel({
                 <div className="flex min-w-0 items-center gap-2">
                   <span
                     className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
-                      entry.actor === 'user'
-                        ? 'bg-slate-100 text-slate-600'
-                        : 'bg-sky-100 text-sky-800'
+                      entry.actor === 'user' ? 'bg-slate-100 text-slate-600' : 'bg-sky-100 text-sky-800'
                     }`}
                   >
                     {entry.actor.toUpperCase()}
@@ -254,10 +261,8 @@ export function AgentPanel({
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  <span className="text-[10px] text-slate-400">
-                    {new Date(entry.ts).toLocaleTimeString()}
-                  </span>
-                  {entry.undoId && entry.windowId && (
+                  <span className="text-[10px] text-slate-400">{new Date(entry.ts).toLocaleTimeString()}</span>
+                  {entry.undoId && entry.windowId && snapshot.lastUndoByWindow[entry.windowId]?.id === entry.undoId && (
                     <button
                       type="button"
                       className="ego-btn !px-1.5 !py-0.5 !text-[10px]"

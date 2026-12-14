@@ -75,13 +75,9 @@ describe('compiler', () => {
 
     expect(compiled.rules).toHaveLength(2)
     expect(compiled.rules[0].condition.tabIds).toEqual([101, 102])
-    expect(compiled.rules[0].action.requestHeaders).toEqual([
-      { header: 'x-tt-env', operation: 'set', value: 'ppe_a' },
-    ])
+    expect(compiled.rules[0].action.requestHeaders).toEqual([{ header: 'x-tt-env', operation: 'set', value: 'ppe_a' }])
     expect(compiled.rules[1].condition.tabIds).toEqual([201])
-    expect(compiled.rules[1].action.requestHeaders).toEqual([
-      { header: 'x-tt-env', operation: 'set', value: 'ppe_b' },
-    ])
+    expect(compiled.rules[1].action.requestHeaders).toEqual([{ header: 'x-tt-env', operation: 'set', value: 'ppe_b' }])
     expect(compiled.coveredTabsByWindow[30]).toBeUndefined()
     expect(compiled.coveredTabsByWindow[40]).toBeUndefined()
   })
@@ -101,4 +97,13 @@ describe('compiler', () => {
     expect(rows[0]).toMatchObject({ name: 'x-use-ppe', value: '1', enabled: true })
     expect(rows[1]).toMatchObject({ name: 'x-tt-env', value: 'ppe_fix', enabled: true })
   })
+})
+
+it('normalizes IDN host:port and rejects ambiguous URL pattern operators', () => {
+  const parsed = parseDomainFilter({
+    mode: 'domains',
+    domains: ['例子.test:8080', 'abc:bad', 'https://example.test/a*'],
+  })
+  expect(parsed.urlPrefixes).toEqual(['||xn--fsqu00a.test:8080/'])
+  expect(parsed.warnings).toHaveLength(2)
 })

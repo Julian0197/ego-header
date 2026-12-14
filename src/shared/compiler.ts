@@ -24,7 +24,7 @@ export function validateHeaderRow(row: Pick<HeaderRow, 'name' | 'value' | 'opera
 export function isSensitiveHeaderName(name: string): boolean {
   const lower = name.trim().toLowerCase()
   if (SENSITIVE_HEADER_NAMES.has(lower)) return true
-  return lower.includes('token') || lower.includes('secret') || lower.includes('apikey')
+  return /token|secret|api[-_]?key|cookie|auth|credential|session|password|jwt|csrf|xsrf/i.test(lower)
 }
 
 export function normalizeEnabledHeaders(headers: HeaderRow[]): {
@@ -73,35 +73,27 @@ export function parseDomainFilter(filter: DomainFilter): ParsedDomainFilter {
     const entry = rawEntry.trim()
     if (!entry) continue
 
-    // Full URL / Origin prefix (e.g. "https://api.example.test" or "http://127.0.0.1:8080/api")
-    if (/^https?:\/\//i.test(entry)) {
-      try {
-        const u = new URL(entry)
-        const hasPath = u.pathname && u.pathname !== '/'
-        const hasPort = Boolean(u.port)
-        if (hasPath || hasPort) {
-          const normalized = `${u.protocol}//${u.host}${u.pathname}`
-          urlPrefixes.add(`|${normalized}`)
-        } else {
-          urlPrefixes.add(`|${u.origin}/`)
-        }
-      } catch {
-        warnings.push(`无法解析 URL 规则: ${entry}`)
+    try {
+      if (/^https?:\/\//i.test(entry)) {
+        const url = new URL(entry)
+        if (url.username || url.password || /[?#*|^\\]/.test(entry)) throw new Error()
+        urlPrefixes.add(`|${url.origin}${url.pathname}`)
+        continue
       }
-      continue
-    }
 
-    // Strip leading wildcard "*.example.test" or ".example.test" -> requestDomains matches host & subdomains
-    const cleaned = entry.replace(/^\*\./, '').replace(/^\./, '').replace(/\/.*$/, '')
-    if (!cleaned) continue
-
-    if (cleaned.includes(':')) {
-      // Host with explicit port (e.g. localhost:3000 or 127.0.0.1:8080)
-      urlPrefixes.add(`||${cleaned}/`)
-    } else if (/^[a-z0-9.-]+$/i.test(cleaned)) {
-      requestDomains.add(cleaned.toLowerCase())
-    } else {
-      warnings.push(`跳过无效域名规则: ${entry}`)
+      const host = entry.replace(/^\*?\./, '')
+      if (!host || /[\s/@?#*|^\\%]/.test(host)) throw new Error()
+      const url = new URL('http://' + host)
+      if (!/^[a-z0-9.-]+$/i.test(url.hostname) || url.hostname.includes('..')) throw new Error()
+      if (host.includes(':')) {
+        const port = host.split(':')[1]
+        if (!/^\d+$/.test(port)) throw new Error()
+        urlPrefixes.add(`||${url.hostname}:${Number(port)}/`)
+      } else {
+        requestDomains.add(url.hostname)
+      }
+    } catch {
+      warnings.push(`无效的域名或 URL 前缀: ${entry}`)
     }
   }
 
@@ -163,7 +155,7 @@ export function compileSessionRules(
     }
 
     if (parsed.mode === 'all') {
-      // Two rules for http and https so non-HTTP schemes are never touched
+      // Only HTTP(S) requests.
       rules.push({
         id: nextRuleId++,
         priority: 1,
@@ -207,6 +199,7 @@ export function compileSessionRules(
         condition: {
           tabIds,
           urlFilter: prefix,
+          isUrlFilterCaseSensitive: true,
           resourceTypes: DNR_RESOURCE_TYPES,
         },
       })

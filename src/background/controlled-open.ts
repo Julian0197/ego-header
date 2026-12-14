@@ -9,12 +9,32 @@ export interface ControlledOpenResult {
 export function normalizeHttpUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim()
   if (!trimmed) throw new Error('URL 不能为空')
+  if (/^[a-z][\w+.-]*:\/\//i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) throw new Error('仅支持 HTTP(S)')
   const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
   const parsed = new URL(candidate)
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+  if (parsed.username || parsed.password || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
     throw new Error('受控打开仅支持 HTTP/HTTPS 地址')
   }
   return parsed.toString()
+}
+
+// Only the three filter shapes produced by compileSessionRules are accepted.
+export function matchesMainFrame(rule: chrome.declarativeNetRequest.Rule, tabId: number, target: URL) {
+  const { tabIds, requestDomains, resourceTypes, urlFilter } = rule.condition
+  if (
+    !tabIds?.includes(tabId) ||
+    !resourceTypes?.includes('main_frame' as chrome.declarativeNetRequest.ResourceType) ||
+    !rule.action.requestHeaders?.length
+  )
+    return false
+  const matchesHost = (host: string) => target.hostname === host || target.hostname.endsWith('.' + host)
+  if (requestDomains) return requestDomains.some(matchesHost)
+  if (urlFilter === '|http') return ['http:', 'https:'].includes(target.protocol)
+  if (urlFilter?.startsWith('||')) {
+    const [host, port] = urlFilter.slice(2, -1).split(':')
+    return matchesHost(host) && target.port === port
+  }
+  return Boolean(urlFilter?.startsWith('|') && target.href.startsWith(urlFilter.slice(1)))
 }
 
 export async function controlledOpenUrl(params: {
@@ -44,14 +64,20 @@ export async function controlledOpenUrl(params: {
     throw new Error(`规则安装失败，已停在空白页（未发起业务请求）: ${syncResult.error || 'unknown'}`)
   }
 
+  const { id: tabId } = tab
+  const parsedUrl = new URL(targetUrl)
+  const rules = await chrome.declarativeNetRequest.getSessionRules()
+  if (
+    !syncResult.coveredTabsByWindow[params.windowId]?.includes(tab.id) ||
+    !rules.some((rule) => matchesMainFrame(rule, tabId, parsedUrl))
+  ) {
+    throw new Error('目标 URL 未命中当前 Space 的主文档规则，已停止导航')
+  }
   // 3. Re-verify tab still belongs to target window
   const freshTab = await chrome.tabs.get(tab.id)
   if (freshTab.windowId !== params.windowId) {
     throw new Error('占位标签页所属窗口已发生变化，已中止导航')
   }
-
-  const covered = syncResult.coveredTabsByWindow[params.windowId] || []
-  const ruleInstalled = covered.includes(tab.id)
 
   // 4. Navigate to real URL now that DNR session rule is confirmed active
   await chrome.tabs.update(tab.id, { url: targetUrl })
@@ -60,7 +86,7 @@ export async function controlledOpenUrl(params: {
     tabId: tab.id,
     windowId: params.windowId,
     url: targetUrl,
-    ruleInstalled,
+    ruleInstalled: true,
     serverObservation: 'unknown',
   }
 }

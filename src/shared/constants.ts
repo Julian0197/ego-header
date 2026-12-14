@@ -9,7 +9,7 @@ export const STORAGE_KEYS = {
   SESSION_BINDINGS: 'egoheader:session:bindings:v1',
   SESSION_UNDOS: 'egoheader:session:undos:v1',
   SESSION_AUDIT: 'egoheader:session:audit:v1',
-  SESSION_DEDUP: 'egoheader:session:dedup:v1',
+  SESSION_REVISIONS: 'egoheader:session:revisions:v1',
 } as const
 
 export const LANE_COLORS = [

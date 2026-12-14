@@ -112,7 +112,7 @@ export function DomainBar({
             ))}
             {filter.domains.length === 0 && (
               <span className="text-[11px] text-amber-700">
-                请至少加一个域名（如 bytedance.net），或勾选「全部站点」
+                请至少加一个域名（如 example.test），或勾选「全部站点」
               </span>
             )}
           </div>
@@ -128,7 +128,7 @@ export function DomainBar({
                   addDomainsFromInput()
                 }
               }}
-              placeholder={compact ? '输入域名回车，如 bytedance.net' : '输入主域（自动含子域）或精确前缀，如 bytedance.net / localhost:3000'}
+              placeholder={compact ? '输入域名回车，如 example.test' : '输入主域（自动含子域）或精确前缀，如 example.test / localhost:3000'}
               className="ego-input flex-1"
             />
             <button type="button" className="ego-btn" onClick={addDomainsFromInput}>

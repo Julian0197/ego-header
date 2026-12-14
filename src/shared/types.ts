@@ -10,7 +10,7 @@ export interface HeaderRow {
 
 export interface DomainFilter {
   mode: 'domains' | 'all'
-  /** Domain names (e.g. "bytedance.net", "api.example.test") or explicit URL prefixes (e.g. "https://api.example.test/v1") */
+  /** Domain names (e.g. "example.test", "api.example.test") or explicit URL prefixes (e.g. "https://api.example.test/v1") */
   domains: string[]
 }
 

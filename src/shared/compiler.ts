@@ -1,4 +1,5 @@
-import { DNR_RESOURCE_TYPES, SENSITIVE_HEADER_NAMES } from './constants'
+import { resolveFilters, validateTraffic } from './traffic'
+import { SENSITIVE_HEADER_NAMES } from './constants'
 import type { DomainFilter, HeaderRow, SpaceBinding } from './types'
 
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
@@ -136,79 +137,66 @@ export function compileSessionRules(
     // Never emit a rule with empty tabIds — it would become global!
     if (tabIds.length === 0) continue
 
-    const { effective, warnings: headerWarnings } = normalizeEnabledHeaders(binding.headers)
-    warnings.push(...headerWarnings)
-    if (effective.length === 0) continue
-
-    const requestHeaders: chrome.declarativeNetRequest.ModifyHeaderInfo[] = effective.map((row) =>
-      row.operation === 'remove'
-        ? { header: row.name, operation: 'remove' as chrome.declarativeNetRequest.HeaderOperation }
-        : { header: row.name, operation: 'set' as chrome.declarativeNetRequest.HeaderOperation, value: row.value }
-    )
-
     const parsed = parseDomainFilter(binding.filter)
-    warnings.push(...parsed.warnings)
-
+    if (parsed.warnings.length) {
+      warnings.push(...parsed.warnings)
+      continue
+    }
+    try {
+      validateTraffic(binding, parsed.urlPrefixes)
+    } catch (err) {
+      warnings.push(String(err))
+      continue
+    }
+    const selected = resolveFilters(binding.filter.rules ?? [], tabIds)
+    if (!selected) continue
+    const headers = (rows: HeaderRow[]) => {
+      const result = normalizeEnabledHeaders(rows)
+      warnings.push(...result.warnings)
+      return result.effective.map((row) => ({
+        header: row.name,
+        operation: row.operation as chrome.declarativeNetRequest.HeaderOperation,
+        ...(row.operation === 'set' ? { value: row.value } : {}),
+      }))
+    }
+    const requestHeaders = headers(binding.headers)
+    const responseHeaders = headers(binding.responseHeaders ?? [])
+    if (!requestHeaders.length && !responseHeaders.length) continue
     const action: chrome.declarativeNetRequest.RuleAction = {
       type: 'modifyHeaders' as chrome.declarativeNetRequest.RuleActionType,
-      requestHeaders,
+      ...(requestHeaders.length ? { requestHeaders } : {}),
+      ...(responseHeaders.length ? { responseHeaders } : {}),
     }
-
-    if (parsed.mode === 'all') {
-      // Only HTTP(S) requests.
-      rules.push({
-        id: nextRuleId++,
-        priority: 1,
-        action,
-        condition: {
-          tabIds,
-          urlFilter: '|http',
-          resourceTypes: DNR_RESOURCE_TYPES,
-        },
-      })
-      coveredTabsByWindow[windowId] = tabIds
+    const scopes: chrome.declarativeNetRequest.RuleCondition[] = []
+    if (parsed.mode === 'all') scopes.push(selected.include ? {} : { urlFilter: '|http' })
+    if (parsed.requestDomains.length) scopes.push({ requestDomains: parsed.requestDomains })
+    for (const urlFilter of parsed.urlPrefixes) scopes.push({ urlFilter, isUrlFilterCaseSensitive: true })
+    if (!scopes.length) {
+      warnings.push('请指定至少一个目标域名')
       continue
     }
-
-    // Domain mode with empty domain list => safe default: apply to no domains unless user explicitly adds domains or switches to 'all'
-    if (parsed.requestDomains.length === 0 && parsed.urlPrefixes.length === 0) {
-      warnings.push(`Space "${binding.alias || windowId}" 未配置目标域名，已跳过规则下发`)
-      continue
-    }
-
-    let emitted = false
-    if (parsed.requestDomains.length > 0) {
+    for (const scope of scopes) {
       rules.push({
         id: nextRuleId++,
         priority: 1,
         action,
         condition: {
-          tabIds,
-          requestDomains: parsed.requestDomains,
-          resourceTypes: DNR_RESOURCE_TYPES,
+          ...selected.condition,
+          ...scope,
+          ...(selected.include ? { regexFilter: selected.include } : {}),
         },
       })
-      emitted = true
     }
-
-    for (const prefix of parsed.urlPrefixes) {
+    // A window has a single binding. Higher-priority allow suppresses only our lower-priority changes in the same tabs.
+    if (selected.exclude) {
       rules.push({
         id: nextRuleId++,
-        priority: 1,
-        action,
-        condition: {
-          tabIds,
-          urlFilter: prefix,
-          isUrlFilterCaseSensitive: true,
-          resourceTypes: DNR_RESOURCE_TYPES,
-        },
+        priority: 2,
+        action: { type: 'allow' as chrome.declarativeNetRequest.RuleActionType },
+        condition: { ...selected.condition, regexFilter: selected.exclude },
       })
-      emitted = true
     }
-
-    if (emitted) {
-      coveredTabsByWindow[windowId] = tabIds
-    }
+    coveredTabsByWindow[windowId] = selected.tabIds
   }
 
   return { rules, coveredTabsByWindow, warnings }

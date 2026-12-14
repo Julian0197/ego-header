@@ -1,0 +1,92 @@
+import { Dropdown } from './Dropdown'
+import { Pencil } from 'lucide-react'
+import { useState } from 'react'
+import type { SpaceSummary, ExtensionSnapshot } from '../../shared/types'
+import { sendRuntimeMessage } from '../hooks/useEgoHeader'
+import { spaceLabel } from '../labels'
+
+export function WindowLabel({
+  space,
+  spaces,
+  currentId,
+  onSelect,
+  onSaved,
+  onError,
+}: {
+  space: SpaceSummary
+  spaces?: SpaceSummary[]
+  currentId?: number | null
+  onSelect?: (id: number) => void
+  onSaved: (snapshot: ExtensionSnapshot) => void
+  onError: (msg: string) => void
+}) {
+  const [edit, setEdit] = useState(false)
+  const [name, setName] = useState('')
+  const save = async () => {
+    const trimmed = name.trim()
+    setEdit(false)
+    if (trimmed === (space.customName ?? '')) return
+    if (/^\d+$/.test(trimmed)) return onError('纯数字用于 Space ID，名称请加上文字')
+    try {
+      onSaved(
+        await sendRuntimeMessage<ExtensionSnapshot>({ type: 'RENAME_SPACE', windowId: space.windowId, name: trimmed })
+      )
+    } catch (e) {
+      onError(e instanceof Error ? e.message : '命名失败')
+    }
+  }
+  if (edit)
+    return (
+      <input
+        autoFocus
+        aria-label="窗口名称"
+        className="ego-input min-w-0 flex-1"
+        maxLength={36}
+        placeholder="输入名称，留空恢复 ID"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onBlur={() => void save()}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
+          if (e.key === 'Enter') e.currentTarget.blur()
+          if (e.key === 'Escape') setEdit(false)
+        }}
+      />
+    )
+  const multi = spaces && spaces.length > 1
+  const tip = spaceLabel(space, true)
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-1">
+      {multi ? (
+        <Dropdown
+          label="切换窗口"
+          plain
+          className="max-w-full text-heading font-bold text-slate-900"
+          value={String(space.windowId)}
+          display={spaceLabel(space)}
+          options={spaces.map((s) => ({
+            value: String(s.windowId),
+            label: (s.windowId === currentId ? '当前 · ' : '') + spaceLabel(s, true),
+          }))}
+          onChange={(id) => onSelect?.(Number(id))}
+        />
+      ) : (
+        <span className="truncate text-heading font-bold text-slate-900" title={tip}>
+          {spaceLabel(space)}
+        </span>
+      )}
+      <button
+        type="button"
+        aria-label="重命名窗口"
+        title="为 Space 命名，授权后 Agent 可按名称操作。本次会话有效"
+        onClick={() => {
+          setName(space.customName ?? '')
+          setEdit(true)
+        }}
+        className="cursor-pointer rounded-md p-1.5 text-slate-600 hover:bg-sky-50 hover:text-sky-700"
+      >
+        <Pencil size={14} />
+      </button>
+    </div>
+  )
+}

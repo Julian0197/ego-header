@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "EgoHeader",
   "short_name": "EgoHeader",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "ModHeader for Ego Lite — Per-Space traffic headers, site storage inspector, and AI-friendly CLI/MCP control.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2BB0XbjJPRv3Hkim8Wp0QsRZsIhC/HbRRvAHSFgMfs/Z0jjUAqdDVx4qlW6oTaqB57dm8dJJnvIvD9KhEcnkeq47vMwL7PvYgY88KjRqlPgY9LcM2P+R3WaeRxOU1osKE/W+VTK6NWNy7AzdGPCG0w62cJUPHqWy52Q7Fs5RuX4fXF1WB9uHhkyGUwq0Lc66OTK1d360DvIXVhnOmpqmcJC93SVUDNJ0JCXdNp2yD/EtwkeyW+UU7dXjkeWqt/mRKHodv8yLKhz0D+uwvGytZ62McndwCU30k0kN3FAJfo4rpGTXAz0rh+vjtKx8Uekz6yegPiScQwqvW7MYR7MDMQIDAQAB",
   "icons": {

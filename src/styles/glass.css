@@ -1,19 +1,32 @@
 @import "tailwindcss";
 
+@theme {
+  --text-micro: 11px;
+  --text-caption: 12px;
+  --text-label: 13px;
+  --text-body: 14px;
+  --text-heading: 15px;
+  --text-title: 17px;
+  --color-sky-50: #f1f5ff;
+  --color-sky-100: #e5edff;
+  --color-sky-200: #cfddff;
+  --color-sky-300: #a8c1ff;
+  --color-sky-600: #345bd2;
+  --color-sky-700: #294cb7;
+  --color-sky-800: #213f98;
+  --color-sky-900: #203575;
+}
+
 :root {
   --ego-font: "ComicShannsMono Nerd Font", "Hannotate SC", "PingFang SC", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --ego-bg: linear-gradient(155deg, #eef6ff 0%, #f5f9ff 48%, #edf4ff 100%);
-  --ego-surface: rgba(255, 255, 255, 0.78);
-  --ego-surface-strong: rgba(255, 255, 255, 0.92);
-  --ego-surface-muted: rgba(241, 246, 253, 0.76);
-  --ego-border: rgba(15, 23, 42, 0.09);
-  --ego-border-bright: rgba(255, 255, 255, 0.85);
-  --ego-ink: #0f172a;
-  --ego-ink-soft: #475569;
-  --ego-ink-faint: #64748b;
-  --ego-accent: #0284c7;
-  --ego-accent-soft: rgba(2, 132, 199, 0.12);
-  --ego-shadow: 0 8px 24px -10px rgba(15, 23, 42, 0.12), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --ego-bg: linear-gradient(155deg, #f7f9ff, #f2f5fa);
+  --ego-surface: rgba(255, 255, 255, 0.72);
+  --ego-surface-strong: rgba(255, 255, 255, 0.96);
+  --ego-border: #dce3ef;
+  --ego-ink: #18233c;
+  --ego-ink-soft: #465675;
+  --ego-accent: var(--color-sky-600);
+  --ego-shadow: 0 4px 18px -10px rgba(35, 54, 97, 0.15);
 }
 
 * {
@@ -27,15 +40,18 @@ body {
   font-family: var(--ego-font);
   color: var(--ego-ink);
   background: var(--ego-bg);
-  -webkit-font-smoothing: antialiased;
-  font-size: 13px;
+  font-weight: 500;
+  -webkit-font-smoothing: auto;
+  font-size: var(--text-label);
   line-height: 1.45;
 }
 
+body {
+  font-size: var(--text-body);
+}
+
 .ego-popup-body {
-  width: 392px;
-  min-height: 460px;
-  max-height: 580px;
+  width: 532px;
   overflow: hidden;
 }
 
@@ -48,7 +64,7 @@ body {
   backdrop-filter: blur(16px) saturate(150%);
   -webkit-backdrop-filter: blur(16px) saturate(150%);
   border: 1px solid var(--ego-border);
-  box-shadow: inset 0 1px 0 var(--ego-border-bright), var(--ego-shadow);
+  box-shadow: var(--ego-shadow);
   border-radius: 16px;
 }
 
@@ -63,7 +79,7 @@ body {
   background: rgba(255, 255, 255, 0.72);
   border: 1px solid rgba(15, 23, 42, 0.1);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  border-radius: 999px;
+  border-radius: 10px;
   transition: all 140ms ease;
 }
 
@@ -73,24 +89,25 @@ body {
 }
 
 .glass-pill-active {
-  background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
-  color: #ffffff;
-  border: 1px solid rgba(2, 132, 199, 0.55);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 12px -4px rgba(2, 132, 199, 0.5);
+  border-radius: 10px;
+  background: var(--color-sky-100);
+  color: var(--color-sky-800);
+  border: 1px solid var(--color-sky-300);
+  font-weight: 700;
 }
 
 .glass-segment {
-  background: rgba(15, 23, 42, 0.06);
-  border-radius: 999px;
+  background: #e7ecf5;
+  border-radius: 10px;
   padding: 3px;
   display: inline-flex;
   gap: 2px;
 }
 
 .glass-segment-btn {
-  border-radius: 999px;
+  border-radius: 10px;
   padding: 4px 12px;
-  font-size: 12px;
+  font-size: var(--text-body);
   color: var(--ego-ink-soft);
   border: none;
   background: transparent;
@@ -101,16 +118,16 @@ body {
 
 .glass-segment-btn[data-active="true"] {
   background: #ffffff;
-  color: var(--ego-ink);
+  color: var(--color-sky-800);
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
 }
 
 .ego-input {
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--text-body);
   color: var(--ego-ink);
   background: rgba(255, 255, 255, 0.85);
-  border: 1px solid rgba(15, 23, 42, 0.12);
+  border: 1px solid #ced7e7;
   border-radius: 9px;
   padding: 5px 8px;
   outline: none;
@@ -118,8 +135,8 @@ body {
 }
 
 .ego-input:focus {
-  border-color: rgba(2, 132, 199, 0.55);
-  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+  border-color: var(--color-sky-300);
+  box-shadow: 0 0 0 3px var(--color-sky-100);
   background: #ffffff;
 }
 
@@ -130,9 +147,9 @@ body {
   justify-content: center;
   gap: 5px;
   border-radius: 10px;
-  padding: 5px 10px;
-  font-size: 12px;
-  border: 1px solid rgba(15, 23, 42, 0.11);
+  padding: 5px 8px;
+  font-size: var(--text-body);
+  border: 1px solid var(--ego-border);
   background: rgba(255, 255, 255, 0.85);
   color: var(--ego-ink);
   cursor: pointer;
@@ -141,7 +158,7 @@ body {
 
 .ego-btn:hover:not(:disabled) {
   background: #ffffff;
-  border-color: rgba(2, 132, 199, 0.35);
+  border-color: var(--color-sky-300);
 }
 
 .ego-btn:disabled {
@@ -150,15 +167,14 @@ body {
 }
 
 .ego-btn-primary {
-  background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
-  color: #ffffff;
-  border-color: rgba(2, 132, 199, 0.55);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 4px 12px -4px rgba(2, 132, 199, 0.45);
+  background: var(--ego-accent);
+  border-color: var(--ego-accent);
+  color: #fff;
 }
 
 .ego-btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
-  border-color: rgba(2, 132, 199, 0.7);
+  background: var(--color-sky-700);
+  border-color: var(--color-sky-700);
 }
 
 .ego-btn-danger {
@@ -185,16 +201,16 @@ body {
   place-items: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: all 120ms ease;
+  transition: border-color 100ms ease;
 }
 
 .ego-checkbox:hover {
-  border-color: #0284c7;
+  border-color: var(--ego-accent);
 }
 
 .ego-checkbox:checked {
-  background: #0284c7;
-  border-color: #0284c7;
+  background: var(--ego-accent);
+  border-color: var(--ego-accent);
 }
 
 .ego-checkbox:checked::after {
@@ -220,3 +236,55 @@ body {
 .ego-scroll-x::-webkit-scrollbar {
   display: none;
 }
+
+/* Preserve the installed Rex typefaces. Mono fonts often only ship regular and bold. */
+button, input, select, textarea, .ego-popup-body, .ego-dashboard-body {
+  font-weight: 600;
+}
+.ego-popup-body .text-slate-500, .ego-dashboard-body .text-slate-500 { color: #475569; }
+.ego-input::placeholder { color: #64748b; }
+.traffic-tab[aria-expanded="true"] {
+  background: var(--color-sky-100);
+  color: var(--color-sky-800);
+  border-color: var(--color-sky-300);
+}
+.popup-rules > * { flex-shrink: 0; }
+
+.ego-dropdown {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ego-dropdown:focus-visible {
+  outline: 2px solid var(--color-sky-300);
+  outline-offset: 2px;
+}
+
+.ego-menu {
+  position: fixed;
+  z-index: 100;
+  padding: 5px;
+  border: 1px solid var(--ego-border);
+  border-radius: 13px;
+  background: #fff;
+  box-shadow: 0 12px 34px -8px #172a5933, 0 2px 5px #172a590f;
+  overscroll-behavior: contain;
+  font-size: var(--text-label);
+}
+
+.ego-menu [role="option"] {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  border-radius: 8px;
+  padding: 7px 9px;
+  cursor: pointer;
+}
+
+.ego-menu [aria-selected="true"] { color: var(--color-sky-700); }
+.ego-menu [data-active="true"] { background: var(--color-sky-50); }

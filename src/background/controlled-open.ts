@@ -18,13 +18,16 @@ export function normalizeHttpUrl(rawUrl: string): string {
   return parsed.toString()
 }
 
-// Only the three filter shapes produced by compileSessionRules are accepted.
+// Simple domain / prefix rules can also be checked outside unpacked builds.
 export function matchesMainFrame(rule: chrome.declarativeNetRequest.Rule, tabId: number, target: URL) {
   const { tabIds, requestDomains, resourceTypes, urlFilter } = rule.condition
   if (
     !tabIds?.includes(tabId) ||
     !resourceTypes?.includes('main_frame' as chrome.declarativeNetRequest.ResourceType) ||
-    !rule.action.requestHeaders?.length
+    (rule.condition.requestMethods && !rule.condition.requestMethods.some((method) => method === 'get')) ||
+    rule.condition.excludedRequestMethods?.some((method) => method === 'get') ||
+    rule.condition.regexFilter ||
+    !(rule.action.requestHeaders?.length || rule.action.responseHeaders?.length)
   )
     return false
   const matchesHost = (host: string) => target.hostname === host || target.hostname.endsWith('.' + host)
@@ -35,6 +38,17 @@ export function matchesMainFrame(rule: chrome.declarativeNetRequest.Rule, tabId:
     return matchesHost(host) && target.port === port
   }
   return Boolean(urlFilter?.startsWith('|') && target.href.startsWith(urlFilter.slice(1)))
+}
+
+async function matchesNavigation(rules: chrome.declarativeNetRequest.Rule[], tabId: number, target: URL) {
+  const relevant = rules.filter((r) => r.condition.tabIds?.includes(tabId))
+  if (!relevant.some((r) => r.condition.regexFilter || r.action.type === 'allow'))
+    return relevant.some((r) => matchesMainFrame(r, tabId, target))
+  const dnr = chrome.declarativeNetRequest
+  if (!dnr.testMatchOutcome) throw new Error('当前浏览器无法预检 URL 过滤，已停止导航')
+  const { matchedRules } = await dnr.testMatchOutcome({ tabId, type: 'main_frame', method: 'get', url: target.href })
+  const matched = relevant.filter((rule) => matchedRules.some((m) => m.ruleId === rule.id))
+  return !matched.some((r) => r.action.type === 'allow') && matched.some((r) => r.action.type === 'modifyHeaders')
 }
 
 export async function controlledOpenUrl(params: {
@@ -69,9 +83,9 @@ export async function controlledOpenUrl(params: {
   const rules = await chrome.declarativeNetRequest.getSessionRules()
   if (
     !syncResult.coveredTabsByWindow[params.windowId]?.includes(tab.id) ||
-    !rules.some((rule) => matchesMainFrame(rule, tabId, parsedUrl))
+    !(await matchesNavigation(rules, tabId, parsedUrl))
   ) {
-    throw new Error('目标 URL 未命中当前 Space 的主文档规则，已停止导航')
+    throw new Error('页面未命中主文档规则，请检查域名、标签、GET 和资源过滤，已停止导航')
   }
   // 3. Re-verify tab still belongs to target window
   const freshTab = await chrome.tabs.get(tab.id)

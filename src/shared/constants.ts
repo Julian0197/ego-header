@@ -6,6 +6,7 @@ export const NATIVE_HOST_NAME = 'com.egoheader.bridge'
 export const STORAGE_KEYS = {
   PRESETS: 'egoheader:presets:v1',
   AGENT_POLICY: 'egoheader:agentPolicy:v1',
+  SESSION_NAMES: 'egoheader:session:names:v1',
   SESSION_BINDINGS: 'egoheader:session:bindings:v1',
   SESSION_UNDOS: 'egoheader:session:undos:v1',
   SESSION_AUDIT: 'egoheader:session:audit:v1',
@@ -34,13 +35,7 @@ export const DNR_RESOURCE_TYPES = [
   'other',
 ] as chrome.declarativeNetRequest.ResourceType[]
 
-export const DEFAULT_AGENT_ALLOWED_HEADERS = [
-  'x-use-ppe',
-  'x-tt-env',
-  'x-tt-stress',
-  'x-canary',
-  'x-traffic-env',
-]
+export const DEFAULT_AGENT_ALLOWED_HEADERS = ['x-use-ppe', 'x-tt-env', 'x-tt-stress', 'x-canary', 'x-traffic-env']
 
 export const DEFAULT_AGENT_POLICY: AgentPolicy = {
   enabled: false,

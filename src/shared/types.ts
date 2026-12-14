@@ -8,7 +8,14 @@ export interface HeaderRow {
   operation: HeaderOperation
 }
 
+export interface FilterRule {
+  type: 'url' | 'regex' | 'resource' | 'method' | 'tab'
+  mode: 'include' | 'exclude'
+  value: string
+}
+
 export interface DomainFilter {
+  rules?: FilterRule[]
   mode: 'domains' | 'all'
   /** Domain names (e.g. "example.test", "api.example.test") or explicit URL prefixes (e.g. "https://api.example.test/v1") */
   domains: string[]
@@ -20,11 +27,18 @@ export interface Preset {
   shortName: string
   color: string
   headers: HeaderRow[]
+  responseHeaders?: HeaderRow[]
   filter: DomainFilter
   updatedAt: number
 }
 
+/** Inactive edits stay with this window and never become part of a saved preset. */
+export type HeaderDraft = Pick<Preset, 'headers' | 'responseHeaders' | 'filter' | 'shortName' | 'color'> & {
+  presetId: string | null
+}
+
 export interface SpaceBinding {
+  drafts?: HeaderDraft[]
   windowId: number
   alias: string
   presetId: string | null
@@ -32,6 +46,7 @@ export interface SpaceBinding {
   color: string
   paused: boolean
   headers: HeaderRow[]
+  responseHeaders?: HeaderRow[]
   filter: DomainFilter
   revision: number
   updatedAt: number
@@ -80,6 +95,10 @@ export interface TabBrief {
 
 export interface SpaceSummary {
   windowId: number
+  name: string
+  customName?: string
+  pageTitle: string
+  pageHost: string
   focused: boolean
   tabCount: number
   activeTabId: number | null
@@ -184,11 +203,17 @@ export interface SiteTarget {
 
 export type RuntimeRequest =
   | { type: 'GET_SNAPSHOT'; windowId?: number; tabId?: number }
+  | { type: 'RENAME_SPACE'; windowId: number; name: string }
   | { type: 'APPLY_PRESET'; windowId: number; presetId: string | null }
   | {
       type: 'UPDATE_BINDING'
       windowId: number
-      patch: Partial<Pick<SpaceBinding, 'alias' | 'paused' | 'headers' | 'filter' | 'color' | 'shortName' | 'presetId'>>
+      patch: Partial<
+        Pick<
+          SpaceBinding,
+          'alias' | 'paused' | 'headers' | 'responseHeaders' | 'filter' | 'color' | 'shortName' | 'presetId' | 'drafts'
+        >
+      >
     }
   | { type: 'UNBIND_SPACE'; windowId: number }
   | { type: 'UNDO_SPACE'; windowId: number; undoId?: string }

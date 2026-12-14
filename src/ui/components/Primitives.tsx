@@ -19,7 +19,7 @@ export function GlassSwitch({
       onClick={() => onChange(!checked)}
       className="relative inline-flex h-[22px] w-[38px] shrink-0 cursor-pointer items-center rounded-full border transition-all disabled:cursor-not-allowed disabled:opacity-50"
       style={{
-        background: checked ? 'linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%)' : 'rgba(148, 163, 184, 0.32)',
+        background: checked ? 'var(--ego-accent)' : 'rgba(148, 163, 184, 0.32)',
         borderColor: checked ? 'rgba(2, 132, 199, 0.5)' : 'rgba(15, 23, 42, 0.12)',
       }}
     >
@@ -33,13 +33,7 @@ export function GlassSwitch({
   )
 }
 
-export function StatusPill({
-  tone,
-  text,
-}: {
-  tone: 'ok' | 'paused' | 'warn' | 'idle'
-  text: string
-}) {
+export function StatusPill({ tone, text }: { tone: 'ok' | 'paused' | 'warn' | 'idle'; text: string }) {
   const styles = {
     ok: { bg: 'rgba(16, 185, 129, 0.13)', dot: '#059669', fg: '#065f46' },
     paused: { bg: 'rgba(100, 116, 139, 0.13)', dot: '#64748b', fg: '#334155' },
@@ -49,7 +43,7 @@ export function StatusPill({
 
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px]"
+      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-caption"
       style={{ background: styles.bg, color: styles.fg }}
     >
       <span className="h-1.5 w-1.5 rounded-full" style={{ background: styles.dot }} />
@@ -76,10 +70,16 @@ export function ToastBanner({
         : 'border-sky-200 bg-sky-50/95 text-sky-900'
 
   return (
-    <div className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-[11px] ${cls}`}>
-      <span className="truncate">{message}</span>
+    <div className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-caption ${cls}`}>
+      <span className="line-clamp-2 break-all" title={message}>
+        {message}
+      </span>
       {onClose && (
-        <button type="button" onClick={onClose} className="cursor-pointer border-0 bg-transparent text-current opacity-70 hover:opacity-100">
+        <button
+          type="button"
+          onClick={onClose}
+          className="cursor-pointer border-0 bg-transparent text-current opacity-70 hover:opacity-100"
+        >
           ×
         </button>
       )}

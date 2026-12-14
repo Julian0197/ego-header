@@ -1,6 +1,6 @@
 {
   "name": "ego-header",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "EgoHeader — ModHeader for Ego Lite. Per-Space traffic headers, site storage inspector, and AI-friendly CLI/MCP control.",

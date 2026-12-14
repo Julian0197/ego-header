@@ -1,3 +1,4 @@
+import { Dropdown } from './Dropdown'
 import {
   ArrowLeftRight,
   Check,
@@ -23,6 +24,7 @@ import type {
   StorageEntry,
 } from '../../shared/types'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
+import { spaceLabel } from '../labels'
 import { ToastBanner } from './Primitives'
 
 type StoreTab = 'cookies' | 'local' | 'session'
@@ -45,7 +47,7 @@ export function SiteDataPanel({
   const tabs = space.tabs.filter((t) => t.origin)
   const preferred = picked?.windowId === space.windowId ? picked.tabId : initialTabId
   const tab = tabs.find((t) => t.id === preferred) ?? tabs.find((t) => t.active) ?? tabs[0]
-  if (!tab) return <div className="p-3 text-xs text-slate-500">当前 Space 没有可读取的 HTTP(S) 页面</div>
+  if (!tab) return <div className="p-3 text-caption text-slate-500">当前 Space 没有可读取的 HTTP(S) 页面</div>
   return (
     <TabData
       key={`${space.windowId}:${tab.id}:${tab.url}`}
@@ -291,7 +293,7 @@ function TabData({
         .filter((t) => Boolean(t.origin) && t.id !== selectedTabId)
         .map((t) => ({
           id: t.id,
-          label: `[${s.binding?.alias || `Space ${s.windowId.toString().slice(-2)}`}] ${t.title.slice(0, 26)} (${t.origin})`,
+          label: `[${spaceLabel(s)}] ${t.title.slice(0, 26)} (${t.origin})`,
         }))
     )
   }, [allSpaces, selectedTabId])
@@ -331,24 +333,21 @@ function TabData({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {!compact && httpTabsInSpace.length > 0 && (
-            <select
-              value={selectedTabId ?? ''}
-              onChange={(e) => {
-                setSelectedTabId(Number(e.target.value))
+            <Dropdown
+              label="选择标签页"
+              className="max-w-[340px]"
+              value={String(selectedTabId)}
+              options={httpTabsInSpace.map((t) => ({
+                value: String(t.id),
+                label: (t.active ? '● ' : '') + t.origin + ' — ' + t.title.slice(0, 28),
+              }))}
+              onChange={(id) => {
+                setSelectedTabId(Number(id))
                 setSelectedKey(null)
               }}
-              className="ego-input max-w-[340px] truncate"
-              title="选择要查看的标签页（SessionStorage 按单标签隔离）"
-            >
-              {httpTabsInSpace.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.active ? '● ' : ''}
-                  {t.origin} — {t.title.slice(0, 28)}
-                </option>
-              ))}
-            </select>
+            />
           )}
-          {compact && data?.origin && <span className="truncate text-[11px] text-slate-600">{data.origin}</span>}
+          {compact && data?.origin && <span className="truncate text-caption text-slate-600">{data.origin}</span>}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -376,7 +375,10 @@ function TabData({
         <div className="flex items-center gap-4">
           {(
             [
-              ['cookies', `Cookies (${data?.cookies.length ?? 0})`],
+              [
+                'cookies',
+                `Cookies (${sessionCookieOnly || search ? filteredCookies.length + '/' : ''}${data?.cookies.length ?? 0})`,
+              ],
               ['local', `Local (${data?.localStorage.length ?? 0})`],
               ['session', `Session (${data?.sessionStorage.length ?? 0})`],
             ] as const
@@ -393,7 +395,7 @@ function TabData({
                 setSelectedKey(null)
                 setDiffResult(null)
               }}
-              className={`cursor-pointer border-0 border-b-2 bg-transparent pb-1.5 text-[12px] transition-colors ${
+              className={`cursor-pointer border-0 border-b-2 bg-transparent pb-1.5 text-label transition-colors ${
                 storeTab === id
                   ? 'border-sky-600 font-semibold text-sky-900'
                   : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -403,55 +405,62 @@ function TabData({
             </button>
           ))}
         </div>
+      </div>
 
+      {/* Explicit storage isolation scope banner */}
+      <div
+        className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-caption ${
+          storeTab === 'session'
+            ? 'border-emerald-200/80 bg-emerald-50/75 text-emerald-900'
+            : 'border-sky-200 bg-sky-50 text-sky-900'
+        }`}
+      >
+        {storeTab === 'session' ? (
+          <>
+            <Monitor className="h-3.5 w-3.5 shrink-0" />
+            <span>只影响这个标签页，其他标签页不受影响。</span>
+          </>
+        ) : (
+          <>
+            <Globe className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {storeTab === 'cookies'
+                ? '改动或删除 Cookie 后，其他 Space 里的同一网站也可能需要重新登录。'
+                : '修改这里的数据，其他 Space 中的同一网站也可能受影响。'}
+            </span>
+          </>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2">
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={`筛选 ${storeTab === 'cookies' ? 'Cookie 名称或域名' : 'Key 名称'}...`}
+            className="ego-input w-full !pl-8"
+          />
+        </div>
         {storeTab === 'cookies' && (
-          <label className="mb-1 inline-flex cursor-pointer items-center gap-1 text-[11px] text-slate-600">
+          <label
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-label text-slate-700"
+            title="临时 Cookie 没有固定过期时间，通常在退出浏览器后清除"
+          >
             <input
               type="checkbox"
               className="ego-checkbox !h-3.5 !w-3.5"
               checked={sessionCookieOnly}
               onChange={(e) => setSessionCookieOnly(e.target.checked)}
             />
-            仅会话 Cookie
+            只看临时 Cookie
           </label>
         )}
       </div>
-
-      {/* Explicit storage isolation scope banner */}
-      <div
-        className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] ${
-          storeTab === 'session'
-            ? 'border-emerald-200/80 bg-emerald-50/75 text-emerald-900'
-            : 'border-amber-200/80 bg-amber-50/75 text-amber-900'
-        }`}
-      >
-        {storeTab === 'session' ? (
-          <>
-            <Monitor className="h-3.5 w-3.5 shrink-0" />
-            <span>仅当前标签页隔离：修改或删除不会影响其他标签或其他 Space。</span>
-          </>
-        ) : (
-          <>
-            <Globe className="h-3.5 w-3.5 shrink-0" />
-            <span>
-              同 Profile 跨 Space 共享：修改同源 {storeTab === 'cookies' ? 'Cookie' : 'localStorage'}{' '}
-              会同步影响其他打开该站点的 Space。
-            </span>
-          </>
-        )}
-      </div>
-
-      {/* Search bar */}
-      <div className="relative">
-        <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-400" />
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={`筛选 ${storeTab === 'cookies' ? 'Cookie 名称或域名' : 'Key 名称'}...`}
-          className="ego-input w-full !pl-8"
-        />
-      </div>
+      {storeTab === 'cookies' && sessionCookieOnly && (
+        <p className="text-caption text-slate-600">临时 Cookie 没有固定过期时间，通常在退出浏览器后清除。</p>
+      )}
 
       {creating && (
         <div className="glass-card flex flex-wrap items-center gap-1.5 p-2">
@@ -467,7 +476,7 @@ function TabData({
             value={newVal}
             onChange={(e) => setNewVal(e.target.value)}
             placeholder="Value"
-            className="ego-input flex-1"
+            className="ego-input min-w-0 flex-1"
           />
           <button type="button" className="ego-btn ego-btn-primary" onClick={handleCreate}>
             保存
@@ -479,7 +488,7 @@ function TabData({
       )}
 
       {data?.error ? (
-        <div className="rounded-xl border border-slate-200 bg-white/60 p-3 text-center text-[12px] text-slate-500">
+        <div className="rounded-xl border border-slate-200 bg-white/60 p-3 text-center text-label text-slate-500">
           {data.error}
         </div>
       ) : (
@@ -488,7 +497,7 @@ function TabData({
           <div className={`ego-scroll flex flex-col gap-1 ${compact ? 'max-h-[210px]' : 'max-h-[420px]'}`}>
             {storeTab === 'cookies' ? (
               filteredCookies.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-300/70 py-6 text-center text-[12px] text-slate-400">
+                <div className="rounded-xl border border-dashed border-slate-300/70 py-6 text-center text-label text-slate-400">
                   暂无匹配的 Cookie
                 </div>
               ) : (
@@ -507,13 +516,20 @@ function TabData({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate text-[12px] font-medium text-slate-900">{c.name}</span>
-                          {c.session && <span className="rounded bg-sky-100 px-1 text-[10px] text-sky-700">会话</span>}
+                          <span className="truncate text-label font-medium text-slate-900">{c.name}</span>
+                          {c.session && (
+                            <span
+                              className="rounded bg-sky-100 px-1 text-micro text-sky-700"
+                              title="未设置固定过期时间"
+                            >
+                              临时
+                            </span>
+                          )}
                           {c.httpOnly && (
-                            <span className="rounded bg-slate-100 px-1 text-[10px] text-slate-600">HttpOnly</span>
+                            <span className="rounded bg-slate-100 px-1 text-micro text-slate-600">HttpOnly</span>
                           )}
                         </div>
-                        <div className="truncate text-[11px] text-slate-500">
+                        <div className="truncate text-caption text-slate-500">
                           {showVal ? c.value : maskValue(c.value)}
                         </div>
                       </div>
@@ -554,7 +570,7 @@ function TabData({
                 })
               )
             ) : filteredStorage.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-300/70 py-6 text-center text-[12px] text-slate-400">
+              <div className="rounded-xl border border-dashed border-slate-300/70 py-6 text-center text-label text-slate-400">
                 暂无匹配的 {storeTab === 'local' ? 'localStorage' : 'sessionStorage'} 项
               </div>
             ) : (
@@ -572,8 +588,8 @@ function TabData({
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[12px] font-medium text-slate-900">{entry.key}</div>
-                      <div className="truncate text-[11px] text-slate-500">
+                      <div className="truncate text-label font-medium text-slate-900">{entry.key}</div>
+                      <div className="truncate text-caption text-slate-500">
                         {showVal ? entry.value : maskValue(entry.value)}
                       </div>
                     </div>
@@ -622,15 +638,15 @@ function TabData({
                 <>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate text-[13px] font-semibold text-slate-900">
+                      <div className="truncate text-body font-semibold text-slate-900">
                         {selectedCookie ? selectedCookie.name : selectedStorage?.key}
                       </div>
                       {selectedCookie && (
-                        <div className="mt-0.5 text-[11px] text-slate-500">
+                        <div className="mt-0.5 text-caption text-slate-500">
                           {selectedCookie.domain}
                           {selectedCookie.path} ·{' '}
                           {selectedCookie.session
-                            ? '会话期'
+                            ? '临时，未设置固定过期时间'
                             : new Date((selectedCookie.expirationDate || 0) * 1000).toLocaleString()}
                         </div>
                       )}
@@ -660,7 +676,7 @@ function TabData({
                   </div>
 
                   {selectedCookie && (
-                    <div className="flex flex-wrap gap-1 text-[10px]">
+                    <div className="flex flex-wrap gap-1 text-micro">
                       <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
                         SameSite: {selectedCookie.sameSite}
                       </span>
@@ -687,7 +703,7 @@ function TabData({
                       <button
                         type="button"
                         onClick={() => setValueView('raw')}
-                        className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] ${
+                        className={`cursor-pointer rounded-md border px-2 py-0.5 text-caption ${
                           valueView === 'raw'
                             ? 'border-sky-400 bg-sky-50 text-sky-900'
                             : 'border-slate-200 bg-white text-slate-600'
@@ -699,7 +715,7 @@ function TabData({
                         <button
                           type="button"
                           onClick={() => setValueView('json')}
-                          className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] ${
+                          className={`cursor-pointer rounded-md border px-2 py-0.5 text-caption ${
                             valueView === 'json'
                               ? 'border-sky-400 bg-sky-50 text-sky-900'
                               : 'border-slate-200 bg-white text-slate-600'
@@ -712,7 +728,7 @@ function TabData({
                         <button
                           type="button"
                           onClick={() => setValueView('jwt')}
-                          className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] ${
+                          className={`cursor-pointer rounded-md border px-2 py-0.5 text-caption ${
                             valueView === 'jwt'
                               ? 'border-sky-400 bg-sky-50 text-sky-900'
                               : 'border-slate-200 bg-white text-slate-600'
@@ -725,7 +741,7 @@ function TabData({
                   </div>
 
                   {!isDetailRevealed ? (
-                    <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 py-8 text-[12px] text-slate-500">
+                    <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 py-8 text-label text-slate-500">
                       <span>敏感凭据已遮盖</span>
                       <button
                         type="button"
@@ -740,14 +756,14 @@ function TabData({
                       rows={8}
                       value={editValue}
                       onChange={(e) => setEditValue(e.target.value)}
-                      className="ego-input w-full resize-y text-[12px]"
+                      className="ego-input w-full resize-y text-label"
                     />
                   ) : valueView === 'json' ? (
-                    <pre className="ego-scroll max-h-[210px] rounded-xl border border-slate-200 bg-slate-50 p-2 text-[11px] whitespace-pre-wrap break-all">
+                    <pre className="ego-scroll max-h-[210px] rounded-xl border border-slate-200 bg-slate-50 p-2 text-caption whitespace-pre-wrap break-all">
                       {jsonInfo.formatted}
                     </pre>
                   ) : (
-                    <pre className="ego-scroll max-h-[210px] rounded-xl border border-slate-200 bg-slate-50 p-2 text-[11px] whitespace-pre-wrap break-all">
+                    <pre className="ego-scroll max-h-[210px] rounded-xl border border-slate-200 bg-slate-50 p-2 text-caption whitespace-pre-wrap break-all">
                       {JSON.stringify(jwtInfo, null, 2)}
                     </pre>
                   )}
@@ -775,7 +791,7 @@ function TabData({
                   </div>
                 </>
               ) : (
-                <div className="flex h-full min-h-[220px] items-center justify-center text-center text-[12px] text-slate-400">
+                <div className="flex h-full min-h-[220px] items-center justify-center text-center text-label text-slate-400">
                   在左侧点击任意一项
                   <br />
                   查看完整值（支持 JSON / JWT）与编辑
@@ -790,43 +806,36 @@ function TabData({
       {!compact && showDiff && (
         <div className="glass-card flex flex-col gap-2 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[12px] font-semibold">对比差异（{storeTab}）</span>
-            <select
-              value={diffTargetTabId ?? ''}
-              onChange={(e) => {
-                const v = Number(e.target.value)
-                if (v) void runDiff(v)
-              }}
-              className="ego-input max-w-[360px]"
-            >
-              <option value="">选择要对比的另一标签页...</option>
-              {comparableTabs.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
+            <span className="text-label font-semibold">对比差异（{storeTab}）</span>
+            <Dropdown
+              label="对比标签页"
+              className="max-w-[360px]"
+              value={String(diffTargetTabId ?? '')}
+              placeholder="选择要对比的另一标签页"
+              options={comparableTabs.map((t) => ({ value: String(t.id), label: t.label }))}
+              onChange={(id) => void runDiff(Number(id))}
+            />
           </div>
 
           {diffResult && (
             <div className="flex flex-col gap-1.5">
               {diffResult.sharedStorageLikely && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-caption text-amber-800">
                   两个标签同源且共享浏览器 {diffResult.kind} 存储，正常情况下应完全一致。
                 </div>
               )}
               {diffResult.items.length === 0 ? (
-                <div className="text-[12px] text-emerald-700">✓ 两者完全一致，无差异项。</div>
+                <div className="text-label text-emerald-700">✓ 两者完全一致，无差异项。</div>
               ) : (
                 <div className="ego-scroll max-h-[180px] flex flex-col gap-1">
                   {diffResult.items.map((item) => (
                     <div
                       key={item.key}
-                      className="rounded-lg border border-slate-200 bg-white/80 px-2 py-1 text-[11px]"
+                      className="rounded-lg border border-slate-200 bg-white/80 px-2 py-1 text-caption"
                     >
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-slate-900">{item.key}</span>
-                        <span className="rounded bg-slate-100 px-1.5 text-[10px] text-slate-600">
+                        <span className="rounded bg-slate-100 px-1.5 text-micro text-slate-600">
                           {item.status === 'only_left'
                             ? '仅左侧有'
                             : item.status === 'only_right'

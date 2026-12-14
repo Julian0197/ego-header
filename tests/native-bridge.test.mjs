@@ -30,6 +30,8 @@ test('Native Host bridges Unix Socket CLI & MCP commands to extension stdio clea
             allowedHeaders: ['x-use-ppe', 'x-tt-env'],
           },
         })
+      } else if (msg.cmd === 'headers.get') {
+        writeNativeMessage(toHost, { type: 'response', id: msg.id, ok: true, data: { windowId: msg.params.space } })
       } else if (msg.cmd === 'headers.set') {
         writeNativeMessage(toHost, {
           type: 'response',
@@ -57,6 +59,18 @@ test('Native Host bridges Unix Socket CLI & MCP commands to extension stdio clea
     // 1. CLI client path
     const spacesRes = await sendBridgeCommand('spaces.list', {}, { hostsDir: tmpDir })
     assert.equal(spacesRes.authorizedSpaces[0].alias, '结算联调 A')
+
+    assert.deepEqual(await sendBridgeCommand('headers.get', { space: '结算联调 A' }, { hostsDir: tmpDir }), {
+      windowId: 101,
+    })
+    const byAlias = await handleMcpRequest(
+      {
+        method: 'tools/call',
+        params: { name: 'ego_header_get', arguments: { space: '结算联调 A' } },
+      },
+      { hostsDir: tmpDir }
+    )
+    assert.deepEqual(JSON.parse(byAlias.content[0].text), { windowId: 101 })
 
     // 2. MCP JSON-RPC path
     const init = await handleMcpRequest({ method: 'initialize' }, { hostsDir: tmpDir })

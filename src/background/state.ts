@@ -1,4 +1,5 @@
 import { assertAgentChange } from './policy'
+import { validateTraffic } from '../shared/traffic'
 import { parseDomainFilter } from '../shared/compiler'
 import {
   DEFAULT_AGENT_POLICY,
@@ -66,6 +67,25 @@ export async function saveAgentPolicy(patch: Partial<AgentPolicy>): Promise<Agen
   return { enabled, allowedWindowIds, allowedHeaders, allowedDomains }
 }
 
+export async function getWindowNames(): Promise<Record<number, string>> {
+  const key = STORAGE_KEYS.SESSION_NAMES
+  return (await chrome.storage.session.get(key))[key] ?? {}
+}
+
+export async function renameWindow(windowId: number, name: string) {
+  await chrome.windows.get(windowId)
+  const names = await getWindowNames()
+  const text = name.trim()
+  if (
+    text &&
+    Object.entries(names).some(([id, n]) => Number(id) !== windowId && n.toLowerCase() === text.toLowerCase())
+  )
+    throw new Error('该名称已在其他窗口使用')
+  if (text) names[windowId] = text
+  else delete names[windowId]
+  await chrome.storage.session.set({ [STORAGE_KEYS.SESSION_NAMES]: names })
+}
+
 export async function getBindings(): Promise<Record<number, SpaceBinding>> {
   const res = await chrome.storage.session.get(STORAGE_KEYS.SESSION_BINDINGS)
   const stored = res[STORAGE_KEYS.SESSION_BINDINGS]
@@ -109,7 +129,12 @@ export type SyncRules = (change?: { windowId: number; binding: SpaceBinding | nu
   coveredTabsByWindow: Record<number, number[]>
 }>
 
-type Patch = Partial<Pick<SpaceBinding, 'alias' | 'paused' | 'headers' | 'filter' | 'color' | 'shortName' | 'presetId'>>
+type Patch = Partial<
+  Pick<
+    SpaceBinding,
+    'alias' | 'paused' | 'headers' | 'responseHeaders' | 'filter' | 'color' | 'shortName' | 'presetId' | 'drafts'
+  >
+>
 type Change = { patch: Patch; summary?: string } | { presetId: string | null } | { undoId?: string }
 
 export async function changeSpace(windowId: number, change: Change, actor: 'user' | 'agent', syncRules: SyncRules) {
@@ -120,7 +145,7 @@ export async function changeSpace(windowId: number, change: Change, actor: 'user
   const stack = undos[windowId] ?? []
   const base: SpaceBinding = prev ?? {
     windowId,
-    alias: `Space ${windowId.toString().slice(-2)}`,
+    alias: '',
     presetId: null,
     shortName: 'CUST',
     color: LANE_COLORS[0].hex,
@@ -151,6 +176,7 @@ export async function changeSpace(windowId: number, change: Change, actor: 'user
         color: preset.color,
         paused: false,
         headers: preset.headers,
+        responseHeaders: preset.responseHeaders,
         filter: preset.filter,
       }
       summary = `切换到预设 ${preset.name}`
@@ -180,7 +206,8 @@ export async function changeSpace(windowId: number, change: Change, actor: 'user
   if (binding) {
     binding = { ...binding, revision, updatedAt: Date.now(), updatedBy: actor }
     if (!binding.paused) {
-      const { warnings } = parseDomainFilter(binding.filter)
+      const { warnings, urlPrefixes } = parseDomainFilter(binding.filter)
+      validateTraffic(binding, urlPrefixes)
       if (warnings.length) throw new Error(warnings.join('，'))
     }
     bindings[windowId] = binding
@@ -208,6 +235,8 @@ export async function changeSpace(windowId: number, change: Change, actor: 'user
 }
 
 export async function savePresetRecord(input: Omit<Preset, 'id' | 'updatedAt'> & { id?: string }): Promise<Preset[]> {
+  if (input.filter.rules?.some((r) => r.type === 'tab'))
+    throw new Error('标签仅在本次会话有效，请移除标签过滤后再保存预设')
   const presets = await getPresets()
   const now = Date.now()
   const id = input.id || makeId('preset')
@@ -218,6 +247,7 @@ export async function savePresetRecord(input: Omit<Preset, 'id' | 'updatedAt'> &
     color: input.color || LANE_COLORS[0].hex,
     headers: clone(input.headers),
     filter: clone(input.filter),
+    responseHeaders: clone(input.responseHeaders ?? []),
     updatedAt: now,
   }
 
@@ -245,7 +275,12 @@ export async function importPresetRecords(incoming: Preset[]): Promise<Preset[]>
 }
 
 export async function pruneStaleWindows(openWindowIds: Set<number>): Promise<boolean> {
-  const keys = [STORAGE_KEYS.SESSION_BINDINGS, STORAGE_KEYS.SESSION_REVISIONS, STORAGE_KEYS.SESSION_UNDOS]
+  const keys = [
+    STORAGE_KEYS.SESSION_NAMES,
+    STORAGE_KEYS.SESSION_BINDINGS,
+    STORAGE_KEYS.SESSION_REVISIONS,
+    STORAGE_KEYS.SESSION_UNDOS,
+  ]
   const state = await chrome.storage.session.get(keys)
   let changed = false
   for (const key of keys) {

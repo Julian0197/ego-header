@@ -1,6 +1,7 @@
 import { isSensitiveHeaderName, parseDomainFilter } from './compiler'
 import { LANE_COLORS, deriveShortName, makeId } from './constants'
-import type { DomainFilter, HeaderRow, Preset } from './types'
+import { checkFilter, CSP_HEADER, validateTraffic } from './traffic'
+import type { DomainFilter, FilterRule, HeaderRow, Preset } from './types'
 
 export interface ImportPreview {
   sourceFormat: 'egoheader' | 'modheader' | 'openmodheader' | 'unknown'
@@ -31,6 +32,12 @@ function domainRegex(domain: string) {
 
 export function exportPresetsPayload(presets: Preset[], format: ExportFormat = 'egoheader') {
   const exportedAt = new Date().toISOString()
+  const advanced = presets.some((p) => p.filter.rules?.length || p.responseHeaders?.length)
+  if (advanced) {
+    if (format !== 'egoheader') throw new Error('高级过滤和响应规则请使用 EgoHeader 格式导出，避免丢失条件')
+    // Old versions do not understand this envelope, so they cannot silently discard extra constraints.
+    return { format, version: 2, exportedAt, profilesV2: presets }
+  }
   if (format === 'egoheader') return { format, version: 1, exportedAt, presets } satisfies EgoHeaderExportPayload
   const open = format === 'openmodheader'
   const profiles = presets.map((p) => {
@@ -109,6 +116,44 @@ function externalFilter(filters: unknown): DomainFilter {
   return { mode: 'domains', domains: [...domains] }
 }
 
+function portableRules(input: unknown): FilterRule[] {
+  if (!Array.isArray(input)) throw new Error('过滤条件无效')
+  return input.map((f) => {
+    if (!isRow(f) || typeof f.value !== 'string' || typeof f.type !== 'string' || typeof f.mode !== 'string')
+      throw new Error('过滤条件无效')
+    const rule = { type: f.type, mode: f.mode, value: f.value } as FilterRule
+    checkFilter(rule)
+    if (rule.type === 'tab') throw new Error('标签页 ID 不能跨会话复用')
+    return rule
+  })
+}
+
+function modHeaderScope(raw: unknown): DomainFilter {
+  if (!Array.isArray(raw) || !raw.length) return externalFilter(raw)
+  const base: unknown[] = []
+  const extra: unknown[] = []
+  const urls: Row[] = []
+  for (const f of raw) {
+    if (!isRow(f)) throw new Error('过滤条件无效')
+    if (f.enabled === false) continue
+    if (f.type === 'resource' || f.type === 'method' || f.mode === 'exclude') extra.push(f)
+    else if (f.type === 'url' || f.type === 'regex') urls.push(f)
+    else base.push(f)
+  }
+  if (!urls.length && !extra.length && !base.length) throw new Error('缺少启用的过滤器')
+  let filter: DomainFilter
+  try {
+    filter = externalFilter([...base, ...urls])
+  } catch (err) {
+    if (base.length || !urls.length) throw err
+    // Keep the entire URL union intact. Never split it into domain AND path constraints.
+    filter = { mode: 'all', domains: [] }
+    extra.push(...urls)
+  }
+  if (extra.length) filter.rules = portableRules(extra)
+  return filter
+}
+
 function parseHeaders(rows: unknown, enabled: boolean): HeaderRow[] {
   if (!Array.isArray(rows)) throw new Error('缺少请求头列表')
   return rows.map((h) => {
@@ -138,7 +183,9 @@ export function parseImportJson(rawText: string): ImportPreview {
   const list = Array.isArray(raw)
     ? raw
     : native
-      ? obj.presets
+      ? obj.version === 2
+        ? obj.profilesV2
+        : obj.presets
       : (obj.profiles ?? (obj.sections || obj.requestHeaders ? [obj] : []))
   if (!Array.isArray(list) || !list.length)
     return { sourceFormat: 'unknown', presets: [], warnings: ['未识别到有效的配置'] }
@@ -156,10 +203,13 @@ export function parseImportJson(rawText: string): ImportPreview {
     try {
       const sections = isRow(p.sections) ? p.sections : {}
       const request = isRow(sections.request) ? sections.request : {}
+      const isMod = sourceFormat === 'modheader' && (obj.modheader === 2 || isRow(p.sections))
+      const enabled = p.enabled !== false && !p.paused
       const headers = parseHeaders(
-        request.rules ?? p.requestHeaders ?? p.headers,
+        request.rules ?? p.requestHeaders ?? p.headers ?? (isMod ? [] : undefined),
         request.enabled !== false && p.enabled !== false && !p.paused
       )
+      let responseHeaders: HeaderRow[] = []
       let filter: DomainFilter
       if (native || single) {
         if ('filters' in p || 'urlFilters' in p || (single && 'filter' in p)) throw new Error('不支持混合过滤条件')
@@ -169,26 +219,50 @@ export function parseImportJson(rawText: string): ImportPreview {
           mode: f.mode === 'all' || (single && domains === undefined) ? 'all' : 'domains',
           domains: Array.isArray(domains) ? domains.map(String) : [],
         }
+        if (f.rules !== undefined) filter.rules = portableRules(f.rules)
+        if (native && p.responseHeaders !== undefined) responseHeaders = parseHeaders(p.responseHeaders, enabled)
         if (parseDomainFilter(filter).warnings.length) throw new Error('无效域名')
       } else {
         if (('filters' in p && 'urlFilters' in p) || 'filter' in p || 'origins' in p || 'domains' in p)
           throw new Error('多组过滤器不能合并')
-        filter = externalFilter('filters' in p ? p.filters : p.urlFilters)
+        const rawFilters = 'filters' in p ? p.filters : p.urlFilters
+        filter = isMod ? modHeaderScope(rawFilters) : externalFilter(rawFilters)
+        if (isMod) {
+          const resp = isRow(sections.response) ? sections.response : {}
+          const csp = isRow(sections.csp) ? sections.csp : {}
+          responseHeaders = parseHeaders(resp.rules ?? [], enabled && resp.enabled !== false)
+          const directives = parseHeaders(csp.rules ?? [], true).filter((h) => h.enabled && h.name.trim())
+          if (directives.length) {
+            if (responseHeaders.some((h) => h.name.toLowerCase() === CSP_HEADER)) throw new Error('重复的 CSP 响应头')
+            const value = directives.map((h) => (h.name.trim() + ' ' + h.value.trim()).trim()).join('; ')
+            responseHeaders.push({
+              id: makeId('csp'),
+              name: CSP_HEADER,
+              enabled: enabled && csp.enabled !== false,
+              operation: 'set',
+              value,
+            })
+          }
+          if (responseHeaders.length) warnings.push('「' + name + '」包含响应头或 CSP，应用前请检查目标域名')
+          if (!headers.length && !responseHeaders.length) throw new Error('缺少可用的请求头或响应头')
+        }
         if (
-          ['response', 'redirect', 'cookie', 'csp'].some(
+          (isMod ? ['redirect', 'cookie'] : ['response', 'redirect', 'cookie', 'csp']).some(
             (k) => isRow(sections[k]) && Array.isArray(sections[k].rules) && sections[k].rules.length
           ) ||
           [p.responseHeaders, p.cookies, p.redirects].some((items) => Array.isArray(items) && items.length)
         ) {
-          warnings.push(`「${name}」仅导入请求头，其他规则未导入`)
+          warnings.push(`「${name}」存在不支持的规则，已跳过这些规则`)
         }
       }
+      validateTraffic({ filter, responseHeaders }, parseDomainFilter(filter).urlPrefixes)
       presets.push({
         id: makeId('preset'),
         name,
         shortName: String(p.shortName || deriveShortName(name)),
         color: normalizeColor(p.color, i),
         headers,
+        ...(responseHeaders.length ? { responseHeaders } : {}),
         filter,
         updatedAt: Date.now(),
       })

@@ -1,6 +1,6 @@
 import { act, createElement, createRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { SiteDataPanel } from '../src/ui/components/SiteDataPanel'
 import { HeaderEditor, type HeaderEditorHandle } from '../src/ui/components/HeaderEditor'
 import type { SpaceSummary } from '../src/shared/types'
@@ -38,7 +38,10 @@ it('ignores the initial tab from another window and discards late responses', as
       tabId,
       windowId: Math.floor(tabId / 10),
       origin: 'https://a.test',
-      cookies: [{ key: 'id', name: 'tab-' + tabId, value: 'test', domain: 'a.test' }],
+      cookies: [
+        { key: 'id', name: 'tab-' + tabId, value: 'test', domain: 'a.test', session: false },
+        { key: 'short', name: 'short', value: 'demo', domain: 'a.test', session: true },
+      ],
       localStorage: [],
       sessionStorage: [],
     },
@@ -59,6 +62,12 @@ it('ignores the initial tab from another window and discards late responses', as
   expect(sendMessage.mock.calls.map(([m]) => m.tabId)).toEqual([11, 21])
   expect(container.textContent).toContain('tab-21')
   expect(container.textContent).not.toContain('tab-11')
+  expect(container.textContent).toContain('其他 Space')
+  expect(container.textContent).toContain('只看临时 Cookie')
+  await act(async () => container.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
+  expect(container.textContent).not.toContain('tab-21')
+  expect(container.textContent).toContain('short')
+  expect(sendMessage).toHaveBeenCalledTimes(2)
 })
 
 function editValue(value = 'draft') {
@@ -66,6 +75,14 @@ function editValue(value = 'draft') {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
   input.dispatchEvent(new Event('input', { bubbles: true }))
 }
+
+it('labels each field without rendering a colon between the name and value', async () => {
+  const headers = [{ id: 'a', operation: 'set' as const, enabled: true, name: 'x-route', value: 'a:b' }]
+  await act(() => root.render(createElement(HeaderEditor, { headers, onChange: vi.fn(), compact: true })))
+  expect(container.querySelector<HTMLInputElement>('[aria-label="第 1 行请求头名称"]')?.value).toBe('x-route')
+  expect(container.querySelector<HTMLInputElement>('[aria-label="第 1 行请求头值"]')?.value).toBe('a:b')
+  expect(container.textContent).not.toContain(':')
+})
 
 it('drops pending header writes when another preset replaces the rows', async () => {
   vi.useFakeTimers()
@@ -113,4 +130,278 @@ it('keeps typing that occurred while the previous edit was still being saved', a
     vi.advanceTimersByTime(260)
   })
   expect(onChange.mock.calls.at(-1)?.[0][1].value).toEqual('latest')
+})
+
+it('remembers Header rows and their individual checks when the whole Space is unchecked', async () => {
+  const { PopupApp } = await import('../src/ui/popup/PopupApp')
+  let binding: SpaceSummary['binding'] = null
+  const create = vi.fn()
+  const runtime = {
+    getURL: (url: string) => url,
+    onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+    sendMessage: vi.fn(async (m) => {
+      if (m.type === 'UPDATE_BINDING') {
+        binding = {
+          windowId: 5,
+          presetId: null,
+          headers: [],
+          filter: { mode: 'domains', domains: [] },
+          paused: false,
+          ...binding,
+          ...m.patch,
+        }
+      }
+      const snapshot = {
+        currentWindowId: 5,
+        presets: DEFAULT_PRESETS,
+        lastUndoByWindow: {},
+        spaces: [{ windowId: 5, name: 'api.test', pageTitle: '财务工作台', tabCount: 1, tabs: [], binding }],
+      }
+      return { ok: true, data: m.type === 'UPDATE_BINDING' ? { snapshot } : snapshot }
+    }),
+  }
+  vi.stubGlobal('chrome', { runtime, tabs: { create, query: async () => [{ id: 1, windowId: 5 }] } })
+  await act(async () => root.render(createElement(PopupApp)))
+  const button = (name: string) =>
+    Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes(name))!
+  expect(container.textContent).toContain('Space 5')
+  expect(button('刷新当前页')).toBeDefined()
+  expect(button('带规则开新页')).toBeUndefined()
+  expect(container.textContent).not.toMatch(/示例|PPE|关闭|暂停|预设|生效范围|待配域名|api.test|财务工作台/)
+  expect(container.querySelector('select')).toBeNull()
+  await act(async () => button('导入').click())
+  expect(create).toHaveBeenCalledWith({ url: 'dashboard.html?windowId=5&action=import' })
+  const enabled = () => container.querySelector<HTMLInputElement>('input[aria-label="启用 Header"]')!
+  await act(async () => button('批量粘贴').click())
+  const area = container.querySelector('textarea')!
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, 'x-first: a:b\nx-last: b')
+    area.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => button('解析并添加').click())
+  expect(binding).toMatchObject({ filter: { mode: 'all', domains: [] } })
+  await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="启用 x-first"]')!.click())
+  await act(() => editValue('typing'))
+  await act(async () => enabled().click())
+  expect(enabled().checked).toBe(false)
+  expect(binding).toMatchObject({
+    paused: true,
+    headers: [
+      { name: 'x-first', value: 'a:b', enabled: false },
+      { name: 'x-last', value: 'typing', enabled: true },
+    ],
+  })
+  expect(container.querySelectorAll('input[placeholder="Value"]')).toHaveLength(2)
+  await act(async () => enabled().click())
+  expect(binding).toMatchObject({
+    paused: false,
+    headers: [
+      { name: 'x-first', value: 'a:b', enabled: false },
+      { name: 'x-last', value: 'typing', enabled: true },
+    ],
+  })
+  expect(runtime.sendMessage.mock.calls.some(([m]) => m.type === 'APPLY_PRESET' || m.type === 'UNBIND_SPACE')).toBe(
+    false
+  )
+})
+
+it('writes the last header edit on pagehide without resubmitting an earlier change', async () => {
+  vi.useFakeTimers()
+  const onChange = vi.fn(async () => true)
+  await act(() => root.render(createElement(HeaderEditor, { headers: DEFAULT_PRESETS[0].headers, onChange })))
+  await act(editValue)
+  await act(async () => {
+    window.dispatchEvent(new Event('pagehide'))
+  })
+  expect(onChange).toHaveBeenCalledWith([DEFAULT_PRESETS[0].headers[0], expect.objectContaining({ value: 'draft' })])
+  await act(() => {
+    vi.advanceTimersByTime(300)
+  })
+  expect(onChange).toHaveBeenCalledTimes(1)
+})
+
+it('previews pasted ModHeader profiles without showing raw values or activating them', async () => {
+  const { ImportDialog } = await import('../src/ui/dashboard/ImportDialog')
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { value: vi.fn(), configurable: true })
+  onTestFinished(() => {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+  })
+  const sendMessage = vi.fn(async () => ({ ok: true, data: {} }))
+  vi.stubGlobal('chrome', { runtime: { sendMessage } })
+  const onImported = vi.fn()
+  await act(() => root.render(createElement(ImportDialog, { onImported, onCancel: vi.fn() })))
+  const click = async (label: string) => {
+    const button = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes(label))!
+    await act(async () => button.click())
+  }
+  const paste = async (value: string) => {
+    const area = container.querySelector('textarea')!
+    await act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, value)
+      area.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click('预览')
+  }
+  await paste('{')
+  expect(container.textContent).toContain('JSON 解析失败')
+  const rules = [
+    { name: 'x-a', value: 'one' },
+    { name: 'Authorization', value: 'PRIVATE_MARKER', enabled: false },
+  ]
+  const profile = { name: 'Fixture', sections: { request: { rules } }, filters: [] }
+  await paste(JSON.stringify({ modheader: 2, profiles: [profile] }))
+  expect(container.textContent).toContain('Fixture')
+  expect(container.textContent).toContain('勾选 1/2')
+  expect(container.textContent).toContain('全部站点')
+  expect(container.textContent).not.toContain('PRIVATE_MARKER')
+  expect(sendMessage).not.toHaveBeenCalled()
+  await click('确认导入')
+  expect(sendMessage).toHaveBeenCalledTimes(1)
+  expect(sendMessage).toHaveBeenCalledWith({
+    type: 'IMPORT_PRESETS',
+    presets: [
+      expect.objectContaining({
+        headers: [expect.objectContaining({ enabled: true }), expect.objectContaining({ enabled: false })],
+      }),
+    ],
+  })
+  expect(onImported).toHaveBeenCalledTimes(1)
+})
+
+it('saves the flushed selection including disabled rows and leaves the original preset untouched', async () => {
+  const { SavePresetForm } = await import('../src/ui/components/SavePresetForm')
+  const preset = DEFAULT_PRESETS[0]
+  const binding = {
+    ...preset,
+    windowId: 5,
+    presetId: preset.id,
+    alias: '',
+    paused: false,
+    revision: 1,
+    updatedBy: 'user' as const,
+  }
+  const headers = [preset.headers[0], { ...preset.headers[1], value: 'new', enabled: false }]
+  let flushed = false
+  const editor = {
+    current: {
+      flush: async () => {
+        flushed = true
+        return true
+      },
+      cancel: vi.fn(),
+    },
+  }
+  const sendMessage = vi.fn(async () => ({
+    ok: true,
+    data: { spaces: [{ windowId: 5, binding: { ...binding, headers: flushed ? headers : binding.headers } }] },
+  }))
+  vi.stubGlobal('chrome', { runtime: { sendMessage } })
+  const onSaved = vi.fn()
+  await act(() => root.render(createElement(SavePresetForm, { binding, preset, editor, onSaved, onCancel: vi.fn() })))
+  const input = container.querySelector('input')!
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'My selection')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => container.querySelector<HTMLButtonElement>('button[type=submit]')!.click())
+  expect(sendMessage).toHaveBeenCalledTimes(2)
+  expect(sendMessage).toHaveBeenLastCalledWith({
+    type: 'SAVE_PRESET',
+    preset: expect.objectContaining({ name: 'My selection', id: undefined, headers, filter: preset.filter }),
+  })
+  expect(onSaved).toHaveBeenCalledOnce()
+})
+
+it('shows a named Space without page details and identifies its ID when switching', async () => {
+  const { WindowLabel } = await import('../src/ui/components/WindowLabel')
+  const space = {
+    windowId: 42,
+    name: '结算',
+    customName: '结算',
+    pageHost: 'test.local',
+    pageTitle: 'Example',
+  } as SpaceSummary
+  const sendMessage = vi.fn(async () => ({ ok: true, data: {} }))
+  const onError = vi.fn()
+  vi.stubGlobal('chrome', { runtime: { sendMessage } })
+  await act(() =>
+    root.render(
+      createElement(WindowLabel, {
+        space,
+        spaces: [space, { windowId: 43 } as SpaceSummary],
+        currentId: 42,
+        onSaved: vi.fn(),
+        onError,
+      })
+    )
+  )
+  expect(container.querySelector('span')?.textContent).toBe('结算')
+  expect(container.textContent).not.toContain('Example')
+  const picker = container.querySelector<HTMLButtonElement>('[aria-label="切换窗口"]')!
+  await act(async () => picker.click())
+  expect(document.querySelector('[role=option]')?.textContent).toContain('42')
+  await act(async () => {
+    picker.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  expect(document.querySelector('[role=listbox]')).toBeNull()
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label=重命名窗口]')!.click())
+  const input = container.querySelector('input')!
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => input.blur())
+  expect(sendMessage).toHaveBeenCalledWith({ type: 'RENAME_SPACE', windowId: 42, name: '' })
+})
+
+it('starts sensitive bulk entries unchecked when a new manual group applies across the Space', async () => {
+  const onChange = vi.fn(async () => true)
+  await act(() => root.render(createElement(HeaderEditor, { headers: [], isAllDomains: true, onChange })))
+  const click = async (name: string) =>
+    act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent?.includes(name))!
+        .click()
+    )
+  await click('批量粘贴')
+  const area = container.querySelector('textarea')!
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+      area,
+      'x-use-ppe: 1\nAuthorization: demo\nCookie: test'
+    )
+    area.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click('解析并添加')
+  expect(onChange).toHaveBeenCalledWith([
+    expect.objectContaining({ enabled: true }),
+    expect.objectContaining({ enabled: false }),
+    expect.objectContaining({ enabled: false }),
+  ])
+})
+
+it('uses a keyboard-accessible dropdown and selects a different window with Enter', async () => {
+  const { Dropdown } = await import('../src/ui/components/Dropdown')
+  const onChange = vi.fn()
+  await act(() =>
+    root.render(
+      createElement(Dropdown, {
+        label: '窗口',
+        value: 'a',
+        options: [
+          { value: 'a', label: 'A' },
+          { value: 'b', label: 'B' },
+        ],
+        onChange,
+      })
+    )
+  )
+  const button = container.querySelector('button')!
+  await act(async () => button.click())
+  for (const key of ['ArrowDown', 'Enter'])
+    await act(async () => {
+      button.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+    })
+  expect(onChange).toHaveBeenCalledWith('b')
+  expect(button.getAttribute('aria-expanded')).toBe('false')
 })

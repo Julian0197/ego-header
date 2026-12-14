@@ -11,7 +11,7 @@ describe('import-export', () => {
     expect(preview.presets[0].name).toBe('PPE · A')
   })
 
-  it('imports ModHeader V3 state format and warns on unsupported response rules', () => {
+  it('imports ModHeader V3 state format and previews response rules for review', () => {
     const modHeaderV3 = JSON.stringify({
       profiles: [
         {
@@ -38,6 +38,7 @@ describe('import-export', () => {
     expect(preview.sourceFormat).toBe('modheader')
     expect(preview.presets).toHaveLength(1)
     expect(preview.presets[0].headers).toHaveLength(2)
+    expect(preview.presets[0].responseHeaders?.[0].name).toBe('x-resp')
     expect(preview.presets[0].filter).toEqual({ mode: 'domains', domains: ['bytedance.net'] })
     expect(preview.warnings.length).toBeGreaterThan(0)
   })
@@ -119,4 +120,55 @@ it('blocks unsafe export of empty domains or unsupported operations', () => {
 it('does not reinterpret a restricted single-file import as unrestricted', () => {
   const input = { requestHeaders: DEFAULT_PRESETS[0].headers, urlFilters: [{ type: 'tab', value: '21' }] }
   expect(parseImportJson(JSON.stringify(input)).presets).toEqual([])
+})
+
+it('preserves response rules and URL restrictions in a native round trip', () => {
+  const preset = {
+    ...DEFAULT_PRESETS[0],
+    filter: {
+      mode: 'domains' as const,
+      domains: ['a.test'],
+      rules: [{ type: 'url' as const, mode: 'exclude' as const, value: '*/login*' }],
+    },
+    responseHeaders: [
+      { ...DEFAULT_PRESETS[0].headers[0], name: 'content-security-policy', value: "default-src 'self'" },
+    ],
+  }
+  const preview = parseImportJson(JSON.stringify(exportPresetsPayload([preset])))
+  expect(preview.warnings).toEqual([])
+  expect(preview.presets[0]).toMatchObject({
+    filter: preset.filter,
+    responseHeaders: [{ value: "default-src 'self'" }],
+  })
+  expect(() => exportPresetsPayload([preset], 'openmodheader')).toThrow()
+})
+it('takes scoped ModHeader V3 CSP directives and method filters into the same profile', () => {
+  const profile = {
+    sections: {
+      request: { enabled: true, rules: [] },
+      csp: {
+        enabled: true,
+        rules: [
+          { name: 'img-src', value: "'self'" },
+          { name: 'font-src', value: "'none'" },
+        ],
+      },
+    },
+    filters: [
+      { type: 'url', mode: 'include', value: '*://*.a.test/*' },
+      { type: 'method', mode: 'include', value: 'GET' },
+    ],
+  }
+  const preview = parseImportJson(JSON.stringify({ modheader: 2, profiles: [profile] }))
+  expect(preview.presets[0]).toMatchObject({
+    filter: { domains: ['a.test'], rules: [{ type: 'method', mode: 'include', value: 'GET' }] },
+    responseHeaders: [{ name: 'content-security-policy', value: "img-src 'self'; font-src 'none'" }],
+  })
+})
+it('does not revive tab IDs from imported presets', () => {
+  const preset = {
+    ...DEFAULT_PRESETS[0],
+    filter: { mode: 'domains', domains: ['a.test'], rules: [{ type: 'tab', mode: 'include', value: '12' }] },
+  }
+  expect(parseImportJson(JSON.stringify({ format: 'egoheader', version: 1, presets: [preset] })).presets).toEqual([])
 })

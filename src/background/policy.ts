@@ -25,11 +25,14 @@ export function assertAgentChange(
   if (!policy.enabled || !policy.allowedWindowIds.includes(windowId)) throw new Error('当前 Space 未授权')
   const protectedRows = (binding: SpaceBinding | null) =>
     binding?.headers.filter((row) => !allowedHeader(row.name, policy)) ?? []
+  const responses = (b: SpaceBinding | null) => b?.responseHeaders ?? []
+  if (JSON.stringify(responses(before)) !== JSON.stringify(responses(after)))
+    throw new Error('Agent 不能修改响应头或 CSP')
   const prev = protectedRows(before)
   const next = protectedRows(after)
   if (
     JSON.stringify(prev) !== JSON.stringify(next) ||
-    (prev.length &&
+    ((prev.length || responses(before).length) &&
       (before?.paused !== after?.paused || JSON.stringify(before?.filter) !== JSON.stringify(after?.filter)))
   ) {
     throw new Error('Agent 不能修改非白名单请求头或其生效范围')

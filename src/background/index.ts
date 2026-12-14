@@ -20,6 +20,8 @@ import {
   getAgentPolicy,
   getAuditLog,
   getBindings,
+  getWindowNames,
+  renameWindow,
   getPresets,
   getUndoMap,
   importPresetRecords,
@@ -58,6 +60,10 @@ function ruleSignature(rule: chrome.declarativeNetRequest.Rule) {
     rule.priority ?? 1,
     rule.action.type,
     rule.action.requestHeaders?.map((h) => [h.header.toLowerCase(), h.operation, h.value]),
+    rule.action.responseHeaders?.map((h) => [h.header.toLowerCase(), h.operation, h.value]),
+    rule.condition.requestMethods?.slice().sort(),
+    rule.condition.excludedRequestMethods?.slice().sort(),
+    rule.condition.regexFilter,
     tabIds?.slice().sort(),
     requestDomains?.slice().sort(),
     resourceTypes?.slice().sort(),
@@ -191,17 +197,18 @@ function queueSync() {
 }
 
 async function buildSpaces(): Promise<SpaceSummary[]> {
-  const [windows, bindings, agentPolicy, revisions] = await Promise.all([
+  const [windows, bindings, agentPolicy, revisions, names] = await Promise.all([
     chrome.windows.getAll({ populate: true, windowTypes: ['normal'] }),
     getBindings(),
     getAgentPolicy(),
     getRevisions(),
+    getWindowNames(),
   ])
 
   const allowedSet = new Set(agentPolicy.allowedWindowIds)
   return windows
     .filter((w): w is chrome.windows.Window & { id: number } => typeof w.id === 'number')
-    .map((win) => {
+    .map((win, index) => {
       const tabs = (win.tabs || [])
         .filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === 'number')
         .map((t) => ({
@@ -215,9 +222,20 @@ async function buildSpaces(): Promise<SpaceSummary[]> {
       const activeTab = tabs.find((t) => t.active) || tabs[0] || null
       const binding = bindings[win.id] || null
       const covered = lastCoveredTabsByWindow[win.id] || []
+      // Opening the dashboard must not hide the page that identifies the window.
+      const page = activeTab?.origin
+        ? activeTab
+        : win.tabs?.filter((t) => safeOrigin(t.url)).sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0]
+      const pageHost = page?.url ? new URL(page.url).host : ''
+      const customName = names[win.id] || binding?.alias || undefined
+      const pageTitle = page?.title && page.title !== page.url ? page.title : ''
 
       return {
         windowId: win.id,
+        name: customName || pageHost || `窗口 ${index + 1}`,
+        customName,
+        pageTitle,
+        pageHost,
         focused: Boolean(win.focused),
         tabCount: tabs.length,
         activeTabId: activeTab?.id ?? null,
@@ -292,7 +310,7 @@ function setupContextMenus(): void {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: CONTEXT_MENU_OPEN_LINK,
-      title: '用 EgoHeader 当前 Space 环境打开链接',
+      title: '用 EgoHeader 带规则打开链接',
       contexts: ['link'],
     })
   })
@@ -314,13 +332,14 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
 // Tab & Window lifecycle listeners for automatic Space tracking
 chrome.tabs.onCreated.addListener(queueSync)
+chrome.tabs.onActivated?.addListener(broadcastStateChanged)
 chrome.tabs.onRemoved.addListener(queueSync)
 chrome.tabs.onAttached.addListener(queueSync)
 chrome.tabs.onDetached.addListener(queueSync)
 chrome.tabs.onReplaced.addListener(queueSync)
 chrome.windows.onRemoved.addListener(queueSync)
 chrome.tabs.onUpdated.addListener((_tabId, change) => {
-  if (change.url) broadcastStateChanged()
+  if (change.url || change.title) broadcastStateChanged()
 })
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -341,13 +360,18 @@ async function handleRequest(msg: RuntimeRequest): Promise<unknown> {
       await scheduleSync()
       return buildSnapshot(msg.windowId, msg.tabId)
 
+    case 'RENAME_SPACE':
+      await renameWindow(msg.windowId, msg.name)
+      broadcastStateChanged()
+      return buildSnapshot(msg.windowId)
+
     case 'APPLY_PRESET': {
-      const { binding, undo } = await changeSpace(msg.windowId, { presetId: msg.presetId }, 'user', scheduleSync)
+      const { undo } = await changeSpace(msg.windowId, { presetId: msg.presetId }, 'user', scheduleSync)
       await appendAudit({
         actor: 'user',
         action: 'applyPreset',
         windowId: msg.windowId,
-        spaceAlias: binding?.alias,
+        spaceAlias: (await getWindowNames())[msg.windowId],
         summary: undo.summary,
         ok: true,
         undoId: undo.id,

@@ -1,263 +1,204 @@
-# EgoHeader · ModHeader for Ego Lite
+# EgoHeader
 
-> **为 Ego Lite 多 Space（及 Chrome 多窗口）打造的轻量级小流量请求头扩展**
-> 按 Space 隔离小流量 Header · 站点 Cookie / Storage 可视化排查 · 原生支持 AI Agent（CLI & MCP）直控
+在 **Ego Lite 的每个 Space** 或 **Chrome 的每个窗口** 中独立设置请求头。你可以让两个窗口同时访问同一个网址，一个走联调环境，一个做回归，第三个窗口照常浏览。切换窗口不会改变其他窗口的配置。
 
-![Manifest V3](https://img.shields.io/badge/Chrome%20Extension-Manifest%20V3-0284c7)
-![Ego Lite & Chrome](https://img.shields.io/badge/Browser-Ego%20Lite%20%26%20Chrome-059669)
-![AI Native](https://img.shields.io/badge/AI%20Ready-CLI%20%2B%20MCP-7c3aed)
-
----
-
-## 为什么做 EgoHeader？
-
-在 **Ego Lite** 中，我们经常会在**同一个浏览器 Profile（共用登录态）**下开多个 **Space** 同时联调同一个业务地址——例如：
-- **Space A（结算联调）** 走小流量泳道 `x-tt-env: ppe_settle_a`
-- **Space B（回归对照）** 走对照泳道 `x-tt-env: ppe_settle_b`
-- **Space C（日常浏览）** 不带任何测试头
-
-传统的 ModHeader 同一时刻只能激活**一套全局配置**，切了 Space B 就会把 Space A 的后台请求一起切掉。**EgoHeader** 专为多 Space 并发联调设计：不同 Space 各自独立挂一套 Header，共用登录态且互不串流，日常在弹窗里点一下就能秒切泳道；还可以直接让 **Codex / Claude Code / Antigravity / Cursor** 通过 MCP 或 CLI 帮你切环境、受控打开验证页、检查站点状态并一键撤销。
+[安装](#安装) · [配置请求头](#配置请求头) · [过滤请求](#过滤请求) · [迁移配置](#迁移配置) · [站点数据](#站点数据) · [接入 Agent](#接入-agent) · [排查问题](#排查问题)
 
 <p align="center">
-  <img src="docs/images/popup-headers.png" alt="EgoHeader 日常弹窗 · Headers 视图" width="380" />
-  &nbsp;&nbsp;&nbsp;
-  <img src="docs/images/popup-site-data.png" alt="EgoHeader 日常弹窗 · 站点数据视图" width="380" />
+  <img src="docs/images/popup-headers.png" alt="联调组中两条请求头已启用，第三条保留但未勾选" width="48%" align="top" />
+  <img src="docs/images/popup-site-data.png" alt="站点数据中的 Cookie 列表和临时 Cookie 筛选" width="48%" align="top" />
 </p>
 
----
+图中是 v0.2.0 在 Ego Lite 中的实际界面，使用演示数据。「结算联调」是窗口别名，「联调组」是用户保存的一组规则。第一次打开时直接添加 Header 就能用。
 
-## 目录
+## 安装
 
-- [一、Ego Lite 多 Space 隔离原理与典型场景](#一ego-lite-多-space-隔离原理与典型场景)
-- [二、3 分钟快速安装](#二3-分钟快速安装)
-- [三、插件使用指南（配截图）](#三插件使用指南配截图)
-- [四、让 AI Agent 直接使用 EgoHeader（MCP & CLI）](#四让-ai-agent-直接使用-egoheadermcp--cli)
-- [五、从 ModHeader / OpenModHeader 迁移配置](#五从-modheader--openmodheader-迁移配置)
-- [六、常见问题与已知边界（FAQ）](#六常见问题与已知边界faq)
-- [七、本地开发与测试](#七本地开发与测试)
-
----
-
-## 一、Ego Lite 多 Space 隔离原理与典型场景
-
-### 1. 同一个 Profile，多 Space 并发联调对照
-
-假设你在 Ego Lite 同一个 Profile 下开了三个普通 Space，A 和 B 同时访问 `https://finance.example.test/settlement`（后端接口在 `https://api.example.test`）：
-
-| 场景 | 结算联调 A（Space A） | 回归对照 B（Space B） | 日常浏览 C（Space C） |
-| --- | --- | --- | --- |
-| **绑定的小流量头** | `x-use-ppe: 1`<br>`x-tt-env: ppe_settle_a` | `x-use-ppe: 1`<br>`x-tt-env: ppe_settle_b` | 未绑定（不加头） |
-| **工具栏图标 Badge** | 蓝底 `PPE-A` | 绿底 `PPE-B` | 无 Badge |
-| **切到 B 后，A 在后台轮询** | 仍发 `ppe_settle_a` | 发 `ppe_settle_b` | 不带头 |
-| **让 AI 把 A 切到 `ppe_fix`** | 仅更新 Space A，支持一键撤销 | 保持 `ppe_settle_b` 不变 | 无影响 |
-| **Cookie / Storage 边界** | 请求头按 Space 隔离；Cookie / `localStorage` 与同 Profile 同源共享，`sessionStorage` 按单标签隔离 | 界面明确标注共享范围，切泳道**不会**清缓存或改登录态 | 修改共享 Cookie/Local 时会明确提示波及范围 |
-
-### 2. 底层如何做到互不串流？
-
-在 Ego Lite 中，每个普通 Space 在 Chromium 扩展视角下对应一个独立的 `windowId`。EgoHeader 后台实时跟踪各窗口内的标签增删与跨窗移动，将每个 Space 的 `tabIds` 编译为独立的 MV3 `declarativeNetRequest.updateSessionRules` 规则：
-
-```mermaid
-flowchart LR
-  SA["Space A (windowId #1)"] -->|"tabIds: [11, 12]"| R1["DNR Session Rule #1<br/>x-tt-env: ppe_settle_a"]
-  SB["Space B (windowId #2)"] -->|"tabIds: [21]"| R2["DNR Session Rule #2<br/>x-tt-env: ppe_settle_b"]
-  SC["Space C (未绑定)"] -->|"不生成规则"| R3["原始请求（0 注入）"]
-  R1 --> NET["同源业务与 API 网关<br/>共用登录态，流量严格分流"]
-  R2 --> NET
-  R3 --> NET
-```
-
-> **关于首屏 SSR / HTML 请求（受控打开）**：如果你通过浏览器原生 `Cmd+T` 或页面 `target="_blank"` 新开标签，浏览器可能会在扩展收到 `tabs.onCreated` 之前就发出第一个主文档请求。对首屏分流敏感的页面，使用 EgoHeader 弹窗的 **「按此环境开链接」**、网页右键菜单 **「用 EgoHeader 当前 Space 环境打开链接」**，或 Agent 的 `open` 命令——EgoHeader 会先创建 `about:blank` 占位页，确认 DNR 会话规则已安装并覆盖该标签与主文档 URL 后再发起导航；未覆盖时会安全停在空白页，绝不向后端发出漏带头的请求。
-
----
-
-## 二、3 分钟快速安装
-
-### 1. 构建扩展包
-
-需要 Node.js `>= 20` 与 `pnpm`：
+使用 Node.js 22 和 pnpm 10 构建扩展。
 
 ```bash
-git clone git@github.com:Julian0197/ego-header.git
+git clone https://github.com/Julian0197/ego-header.git
 cd ego-header
-pnpm install
+pnpm install --frozen-lockfile
 pnpm run build
 ```
 
-构建完成后会在项目根目录下生成 `dist/`（含固定扩展 ID `mlgekgcdlfajhigfbmknaopcabeohnka`，方便后续本机 CLI / MCP 桥接零配置配对）。
+1. 在 Ego Lite 或 Chrome 打开 `chrome://extensions`，开启「开发者模式」。
+2. 点「加载已解压的扩展程序」，选择刚生成的 `ego-header/dist`。
+3. 点地址栏旁的扩展图标，将 EgoHeader 固定到工具栏。两个浏览器可以加载同一个 `dist` 目录，各自保存配置。
 
-### 2. 加载到 Ego Lite（或 Chrome）
+扩展 ID 固定为 `mlgekgcdlfajhigfbmknaopcabeohnka`。日常手动使用只需安装扩展。想让 Agent 操作时，再[配置本机桥接](#接入-agent)。
 
-1. 在地址栏打开 `chrome://extensions`；
-2. 开启右上角 **「开发者模式」**；
-3. 点击 **「加载已解压的扩展程序」**，选择 `ego-header/dist` 目录；
-4. 点击地址栏右侧拼图图标，将 **EgoHeader** 固定（Pin）到工具栏，即可随时看到当前 Space 的彩色泳道短标。
+## 配置请求头
 
-> **首次使用小贴士**：为避免误给全站或第三方 CDN 加自定义头引发跨域 CORS 报错，内置的 `PPE · A` / `PPE · B` 预设默认**未填目标域名**。选中预设后，点一下 **「嗅探当前页域名」** 勾选当前业务和 API 域名（或手动输入主域如 `example.test`）即可立即生效，随后点「存为预设」即可长期复用。
+打开目标窗口，点工具栏上的 EgoHeader。左上角默认显示 `Space` 和窗口 ID，点铅笔可以改成「结算联调」等名称。使用下拉菜单切换要编辑的窗口。
 
----
+1. 点「添加 Header」，左栏填名称，右栏填值。也可以点「批量粘贴」，每行一条，再点「解析并添加」。
+2. 勾选要发送的行，确认右上角「启用 Header」已勾选。修改会自动应用到后续匹配的请求。已打开的页面可点「刷新当前页」重新加载。
+3. **取消勾选「启用 Header」可以暂停整个 Space。** 输入内容和每一行的勾选状态都会保留，再次勾选即可恢复。
 
-## 三、插件使用指南（配截图）
+下面是批量粘贴示例。请换成你的测试环境使用的名称和值。
 
-EgoHeader 坚持**轻量、贴合人的直觉**：去掉繁琐的草稿提交仪式，所有勾选与编辑短防抖**自动实时生效**，随时可点 **`↶ 撤销`**。
-
-### 1. 日常弹窗（Popup）—— 80% 操作一步到位
-
-点击工具栏图标即可打开紧凑弹窗：
-- **给 Space 起名**：点击左上角 Space 名称（如 `结算联调 A`）即可行内重命名，多个 Space 一目了然；如果开了多个 Space，还能通过下拉框快速切看其他 Space。
-- **横向快切泳道**：点击顶部胶囊（`关闭` / `PPE · 结算 A` / `PPE · 回归 B` / `Canary · 灰度`）即时切换，同时工具栏图标自动切换对应颜色的短标 Badge。
-- **行内编辑 + 批量粘贴**：支持直接改 Key/Value、单行勾选开关、删除，以及按 `Name: Value` 多行批量粘贴。
-- **一键嗅探当前页域名**：点击 **「嗅探当前页域名」** 自动列出当前标签页实际访问过的页面域与 BFF/API 域，点选即加入生效范围，免去手敲一堆网关域名的麻烦。
-- **刷新与受控打开**：改完泳道后，右下角按钮会高亮提示 **`刷新当前页生效`**（不强制自动刷新丢表单）；左下角 **`按此环境开链接`** 走受控打开流程，保证首屏 HTML 请求 100% 命中。
-
-### 2. 完整工作台（Dashboard）—— 统一管理多 Space 与泳道预设
-
-点击弹窗右上角 `↗` 进入完整工作台：
-
-![EgoHeader 完整工作台 · Headers 管理](docs/images/dashboard-headers.png)
-
-- **左侧栏**：实时列出当前浏览器所有打开的 **Spaces**（带泳道颜色圆点、标签数、是否已授权给 Agent 的机器人徽标）与本地 **泳道预设**，底部实时显示本机 Agent 桥接在线状态。
-- **右侧 Headers 视图**：支持 `SET` / `DEL` 操作切换、自定义颜色与预设另存/覆盖、敏感头（如 `Authorization` / `Cookie`）默认密码态打码显示并在全站生效时给出安全提醒，底部常驻受控打开输入框。
-
-### 3. 站点数据排查（Cookies / LocalStorage / SessionStorage）
-
-无论在弹窗切到 **`站点数据`**，还是在工作台打开完整的站点数据面板，都可以快速排查登录态、灰度开关与页面缓存：
-
-![EgoHeader 站点数据管理 · LocalStorage 与 JSON 格式化](docs/images/dashboard-site-data.png)
-
-- **清晰标出存储隔离边界**：
-  - `Cookies` 与 `Local` 顶部明确提示 **「同 Profile 跨 Space 共享」**，避免改完误以为只影响了单个 Space。
-  - `Session` 顶部提示 **「仅当前标签页隔离」**，并支持通过顶部下拉框精准选择当前 Space 内的任意一个标签页。
-- **开发友好详情器**：选中任意条目即可在右侧直接编辑原文、一键切换 **JSON 格式化** 或 **JWT 解码**、复制值或单项删除；`HttpOnly` 与凭据类键名默认打码，点击眼睛图标可显式查看与清理。
-- **跨 Space / 跨标签差异对比**：点击右上角 **「对比其他 Space / 标签」**，直接列出两页的差异项（例如排查“为什么 Space A 有新面板、Space B 没有”）。
-
----
-
-## 四、让 AI Agent 直接使用 EgoHeader（MCP & CLI）
-
-你可以直接用自然语言让 **Codex / Claude Code / Antigravity / Cursor** 帮你切泳道、受控打开测试页、检查状态或撤销变更，例如：
-
-> 「帮我看下现在有哪些已授权的 Space，把 `结算联调 A` 的 `x-tt-env` 改成 `ppe_settle_fix`，然后在这个 Space 受控打开 `https://finance.example.test/settlement` 验证一下，其他 Space 保持不变。」
-
-![EgoHeader Agent 授权与操作审计](docs/images/dashboard-agent.png)
-
-### 第一步：注册本机桥接（只需执行一次）
-
-在 `ego-header` 目录运行：
-
-```bash
-pnpm run install:native
+```text
+x-use-ppe: 1
+x-tt-env: ppe_settle_a
 ```
 
-脚本会自动创建带绝对 Node 路径的启动器，并将 `com.egoheader.bridge.json` 注册到 `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/`（已实测 macOS 上日常版 **Ego Lite** 与 **Google Chrome** 共用此目录；测试版浏览器若使用独立目录需单独拷贝 Manifest）。
+> 手动新建的请求头默认用于该 Space 的所有网站，也可能发往第三方资源域名。如需限制范围，先取消勾选「启用 Header」，配置 [Filter](#过滤请求) 后再启用。不限定域名时，新加的敏感头默认不勾选。
 
-### 第二步：在扩展中开启会话授权
+### 怎么记住多组配置
 
-1. 打开 EgoHeader 完整工作台 → 切到 **`Agent`** 标签页；
-2. 打开 **「本机桥接总开关」**（连接成功后状态变为绿色 `桥接已连接`）；
-3. 勾选允许 Agent 操作的 **在线 Spaces**，并确认 **Header 白名单**（默认预填 `x-use-ppe`、`x-tt-env`、`x-canary`、`x-tt-stress`）。
-
-### 第三步：接入 MCP（推荐）或直接用 CLI
-
-#### 方式 A：接入 MCP Server
-
-运行下方命令打印适配当前本机路径的 MCP 配置：
-
-```bash
-node native/bin/ego-header.mjs mcp-config
-```
-
-将输出的 JSON 粘贴到你的 AI 客户端（Codex / Claude Code / Cursor / Antigravity）MCP 配置中，即可直接获得 8 个工具：
-
-| MCP 工具名 | 用途 | 关键参数 |
+| 想做什么 | 操作 | 保留到什么时候 |
 | --- | --- | --- |
-| `ego_header_spaces` | 列出所有已授权的在线 Space、当前头与可用预设 | `instancePid?` |
-| `ego_header_get` | 查看指定 Space 的配置、版本号 `revision` 与规则状态 | `space?`, `instancePid?` |
-| `ego_header_use` | 切换泳道预设，或传 `"off"` 解除绑定 | `preset`, `space?`, `expectedRev?`, `instancePid?` |
-| `ego_header_set` | 设置一个或多个白名单小流量头（可选更新域名） | `headers`, `space?`, `domains?`, `expectedRev?`, `instancePid?` |
-| `ego_header_unset` | 移除一个或多个白名单请求头 | `names`, `space?`, `expectedRev?`, `instancePid?` |
-| `ego_header_open` | 先装规则并验证覆盖，再在指定 Space 受控打开 URL | `url`, `space?`, `active?`, `instancePid?` |
-| `ego_header_undo` | 撤销指定 Space 最新的 Agent 变更 | `space?`, `undoId?`, `instancePid?` |
-| `ego_header_site_summary` | 获取脱敏后的站点数据元数据摘要（不含 Cookie/Storage 明文） | `space?`, `tabId?`, `instancePid?` |
+| 临时停用某一条 | 取消该行的勾选 | 本次会话保留名称、值和勾选状态 |
+| 在同一窗口切换不同环境 | 点「保存为组」，命名后点「保存新组」。用下拉菜单切换默认组和已保存的组 | 切回时能看到该窗口本次会话中的修改 |
+| 在别的窗口复用，或重启后继续用 | 选择已保存的组。需要写回修改时，点「保存为组」并选择覆盖 | 已保存和导入的组留在当前浏览器的本地配置中 |
+| 改错了 | 点 ↶ 撤销当前窗口的上一步修改 | 仅在有可撤销记录时显示 |
 
-#### 方式 B：使用 CLI（脚本 / 终端直接调用）
+保存的组包含请求头、未勾选的行、响应头和过滤条件。**敏感值也会以明文保存**。重启浏览器或重载扩展前，先保存要复用的修改。之后需要重新选组、设置窗口别名并按需授权 Agent。
+
+## 过滤请求
+
+点弹窗里的 **Filter** 可以限定网站和请求。点右上角 **↗** 打开管理页，可以同时查看各窗口使用的组，或在请求头左侧切换 `SET`（设置）和 `DEL`（移除）。
+
+![管理页中的三个 Space、两组 Header 和展开的 Filter](docs/images/dashboard-headers.png)
+
+- **只发给指定网站**　输入域名后回车，或点「嗅探当前页域名」选择。页面与接口使用不同域名时，把需要的域名都加上。
+- **只匹配部分接口**　例如添加「包含 → URL 通配符 → `*/api/*`」和「包含 → 请求方法 → POST」。两者同时满足才命中。相同类型的包含条件满足任意一个即可，排除条件优先。
+- **更多条件**　支持 URL 正则（RE2）、资源类型和指定标签页。使用 URL 包含条件时，域名框只填主机名，端口和路径写入 URL 条件。标签页 ID 只在本次会话有效，保存为组前需移除标签页条件。
+- **响应头与 CSP**　先指定目标域名，再设置或移除响应头。CSP 每行填写一条指令，点「应用 CSP」后刷新。要撤销覆盖，点「恢复站点策略」并刷新。只在自己控制的测试站点使用。
+
+### 什么时候用「带规则开新页」
+
+日常修改后刷新当前页即可。如果服务器根据**新标签页的第一次请求**决定进入哪个环境，普通新标签可能在规则装好前就发出请求。
+
+这时在管理页 **Headers** 底部输入网址，点「带规则开新页」，也可以右键链接选择「用 EgoHeader 带规则打开链接」。扩展先创建空白标签，确认规则能覆盖该标签和页面请求后才访问网址。若只匹配 POST 或 Fetch / XHR，页面的 GET 请求不会命中，直接访问页面测试接口即可。
+
+## 迁移配置
+
+点弹窗的「导入配置」或「导入」，也可以使用管理页左侧的「导入」。选择 JSON 文件，或粘贴 JSON 后点「预览」。核对组名、勾选数量、过滤范围和兼容性提示，再点「确认导入」。**导入只新增本地组，选中后才应用。**
+
+| 来源 | 可迁移内容 |
+| --- | --- |
+| EgoHeader v1 / v2 | 基础请求头和域名。v2 还包含高级过滤和响应规则 |
+| ModHeader V3 | 请求头、可转换的过滤条件，以及限定域名的响应头和 CSP |
+| OpenModHeader v3 | 请求头和可转换的过滤条件 |
+
+Cookie 专项规则和 URL 重定向会跳过。无法等价转换的过滤条件可能导致整组跳过，请查看预览提示。管理页可导出单组或全部组。带高级过滤或响应头的组只支持 EgoHeader 格式。导出文件包含原始值，分享前请移除敏感信息。
+
+## 站点数据
+
+**请求头按窗口独立设置，登录状态仍可能共享。** 在同一浏览器用户配置下，修改数据前先确认影响范围。
+
+| 选项 | 修改后谁会受到影响 |
+| --- | --- |
+| Cookies | 访问同一网站的其他 Space 也可能使用这些 Cookie。删除登录 Cookie 可能让其他窗口一起退出登录 |
+| Local | 同源页面共享 `localStorage`。修改功能开关可能影响其他 Space |
+| Session | `sessionStorage` 只影响所选标签页中的对应站点 |
+
+「只看临时 Cookie」只筛选列表，显示没有固定过期时间的 Cookie。它们通常随浏览器会话结束而清除，恢复上次会话时也可能一并恢复。
+
+![管理页选择标签页，查看 Local 中的 JSON 功能开关](docs/images/dashboard-site-data.png)
+
+在管理页选择标签页和数据项，可以编辑原文、格式化 JSON、解码 JWT、复制或删除单项。敏感值默认打码。点「对比其他 Space / 标签」可比较两个页面的差异。
+
+## 接入 Agent
+
+EgoHeader 提供本机 CLI 和 MCP 服务。下面以 macOS 上的 Ego Lite 和 Chrome 为例。
+
+### 连接与授权
+
+1. 在仓库根目录执行 `pnpm run install:native`。脚本使用 Node 的绝对路径注册本机助手，将 `com.egoheader.bridge.json` 写入 `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/`。仓库或 Node 路径改变后重新运行。
+2. 点 **↗ → Agent**，打开「允许本次会话连接 Agent」。看到「桥接已连接」后，只勾选要交给 Agent 操作的 Space，并核对白名单。两个浏览器要分别授权。
+3. 点「复制 MCP 配置」，或运行 `node native/bin/ego-header.mjs mcp-config`。按客户端要求添加 `ego-header` 这个 stdio 服务，使用输出中的 `command` 和 `args`。只用 CLI 时可以跳过这一步。
+
+![Agent 页的连接开关、Space 授权和 Header 白名单](docs/images/dashboard-agent.png)
+
+### 可以这样和 Agent 说
+
+> 列出 EgoHeader 已授权的窗口，告诉我「结算联调」现在勾选了哪些请求头、匹配哪些域名。先不要改。
+
+> 只把「结算联调」的 x-tt-env 改成 ppe_settle_fix，保持其他请求头和 Filter 不变。改完读回配置，告诉我规则安装状态和覆盖的标签数。
+
+> 撤销你刚才对「结算联调」的修改，再核对一次。「回归对照」保持原样。
+
+两个浏览器有同名窗口时，先列出实例，再用 `instancePid` 和 `windowId` 明确目标。规则已安装只说明浏览器端完成了配置，实际进入哪个环境还需通过网络请求或服务端结果确认。
+
+### CLI 示例
+
+下面的例子假设窗口已命名为「结算联调」。运行前把演示域名和组名替换成实际值。
 
 ```bash
-# 1. 列出在线且已授权的 Spaces（输出格式含 [PID/windowId]，方便多浏览器并发时精确定位）
 node native/bin/ego-header.mjs spaces
+node native/bin/ego-header.mjs get --space "结算联调"
 
-# 2. 切换预设或修改单个小流量头
-node native/bin/ego-header.mjs use --space "结算联调 A" "PPE · 回归 B"
-node native/bin/ego-header.mjs set --space "结算联调 A" x-use-ppe=1 x-tt-env=ppe_settle_fix --domain finance.example.test
+# 设置白名单请求头，显式指定页面和接口域名
+node native/bin/ego-header.mjs set --space "结算联调" x-use-ppe=1 x-tt-env=ppe_settle_fix \
+  --domain finance.example.test --domain api.example.test
 
-# 3. 从项目里的声明式 JSON 文件应用配置
-node native/bin/ego-header.mjs apply-file --space "结算联调 A" ./egoheader.json
+# 检查新标签的规则后访问页面，读取脱敏站点摘要
+node native/bin/ego-header.mjs open --space "结算联调" https://finance.example.test/settlement --active
+node native/bin/ego-header.mjs site --space "结算联调"
 
-# 4. 受控打开验证页（先校验规则覆盖再导航）
-node native/bin/ego-header.mjs open --space "结算联调 A" https://finance.example.test/settlement
+# 撤销最近一次 Agent 修改
+node native/bin/ego-header.mjs undo --space "结算联调"
 
-# 5. 查看脱敏站点摘要 / 撤销最近一次 Agent 修改
-node native/bin/ego-header.mjs site --space "结算联调 A"
-node native/bin/ego-header.mjs undo --space "结算联调 A"
-
-# 6. 同时打开 Ego Lite 与 Chrome 存在同名 Space 时，用 spaces 返回的 PID 精确路由
+# 其他操作示例，按需单独使用
+node native/bin/ego-header.mjs use --space "结算联调" "回归组"
+node native/bin/ego-header.mjs apply-file --space "结算联调" ./egoheader.json
 node native/bin/ego-header.mjs get --instance 12345 --space 56789
 ```
 
-> 可在 `ego-header` 目录执行 `pnpm link --global` 将 `ego-header`（简写 `egoh`）加入全局命令，之后可直接运行 `egoh spaces`。
-
-### AI 安全护栏（默认开启，后台强制校验）
-
-- **会话级授权**：桥接总开关与已授权 Space 仅对**当前浏览器会话**有效，重启浏览器后自动关闭，防止长期静默越权。
-- **严格白名单**：Header 白名单为空时拒绝所有写入；`Authorization`、`Cookie`、含 `token`/`secret` 等敏感头永久禁止 Agent 读写；且 Agent 不能间接修改或影响非白名单头及其生效范围。
-- **防误覆盖与可追溯**：支持 `--rev` / `expectedRev` 乐观锁；所有 Agent 变更均写入「最近操作记录」，可随时在 UI 一键撤销，Agent 侧也只能撤销最新的 Agent 修改（不会误撤人类操作）。
-- **零凭据泄漏**：`site.summary` 仅返回 Cookie 数量/会话属性与 Storage 键名大小等元数据，`headers.get` 仅展示白名单内的非敏感值，Cookie 与 Token 明文不会进入模型上下文。
-
----
-
-## 五、从 ModHeader / OpenModHeader 迁移配置
-
-在完整工作台左侧 **「泳道预设」** 标题右侧点击上传图标 `↑`，即可导入以下格式的 JSON 并先展示**导入预览与兼容性提示**：
-
-- **EgoHeader v1**（原生导出格式，或单文件声明式 JSON，含 `origins` / `domains` 与 `requestHeaders`）
-- **ModHeader V3** 导出的配置 JSON
-- **OpenModHeader v3** 导出的配置 JSON
-
-> **导入说明**：导入只会生成本地预设，不会自动绑定到任何 Space；不支持的条件（如排除过滤器、固定标签过滤、响应头、任意正则）会自动跳过并在预览区提示；含 `DEL` 删除操作的预设不能导出回 ModHeader V3。导出的文件包含原始头值，请勿将含个人凭据的导出文件提交到公开仓库。
-
----
-
-## 六、常见问题与已知边界（FAQ）
+`spaces` 会列出 `[PID/windowId]`。`apply-file` 要求文件只含一组可完整应用的规则。**`use off` 会解除当前绑定。** 想暂停并保留当前输入，请在弹窗取消勾选「启用 Header」。
 
 <details>
-<summary><strong>1. 为什么不建议默认勾选「全部站点」，而推荐按域名过滤？</strong></summary>
+<summary>全部 8 个 MCP 工具与参数</summary>
 
-给页面注入自定义请求头（如 `x-tt-env`、`x-use-ppe`）时，跨域 XHR/fetch 会触发浏览器发送 **`OPTIONS` CORS 预检请求**。如果全站生效，页面加载第三方 CDN 或外部统计接口时，对方服务器通常不会在 `Access-Control-Allow-Headers` 中放行这些自定义头，导致请求直接报 CORS 错误。使用弹窗里的 **「嗅探当前页域名」** 只勾选自家业务和网关域名是最稳的做法。
+所有工具都接受可选的 `instancePid`。`space` 可以传窗口别名或窗口 ID，只有一个授权窗口时可以省略。
+
+| 工具 | 用途 | 其他参数 |
+| --- | --- | --- |
+| `ego_header_spaces` | 列出已授权窗口、白名单请求头和可用组 | 无 |
+| `ego_header_get` | 读取配置、`revision` 与规则安装状态 | `space?` |
+| `ego_header_use` | 切换到指定组，传 `off` 解除绑定 | `preset`, `space?`, `expectedRev?` |
+| `ego_header_set` | 设置白名单请求头，可指定域名 | `headers`, `domains?`, `space?`, `expectedRev?` |
+| `ego_header_unset` | 移除白名单请求头 | `names`, `space?`, `expectedRev?` |
+| `ego_header_open` | 确认规则匹配后打开网址 | `url`, `active?`, `space?` |
+| `ego_header_undo` | 撤销该窗口最近一次可撤销的 Agent 修改 | `undoId?`, `space?` |
+| `ego_header_site_summary` | 查看 Cookie 属性、Storage 键名和大小，不返回原始值 | `tabId?`, `space?` |
+
 </details>
 
-<details>
-<summary><strong>2. 为什么切了泳道后，页面里个别资源还是旧环境的？</strong></summary>
+### 权限和记录
 
-DNR 会话规则只作用于**发往网络且归属到标签页**的 HTTP(S) 请求。以下两种情况可能不受 Header 规则影响：
-1. **浏览器强缓存 / 协商缓存**：如果服务端未在响应头声明 `Vary: x-tt-env`，浏览器可能直接复用另一泳道缓存的响应（在 DevTools 勾选 Disable cache 或硬刷新 `Cmd+Shift+R` 即可验证）。
-2. **站点 Service Worker 代发的后台请求**：无标签归属（`tabId = -1`）的请求无法按 Space 分流。
-</details>
+- 桥接开关和窗口授权只在本次会话有效。Agent 只能修改授权窗口中的白名单非敏感请求头，不能更改响应头、CSP 或其他受保护规则的作用范围。
+- 默认白名单为 `x-use-ppe`、`x-tt-env`、`x-tt-stress`、`x-canary` 和 `x-traffic-env`。`Cookie`、`Authorization` 等敏感头的值会被隐藏。白名单内的值对 Agent 可见，请勿在其中放置凭据。
+- 多人或多个客户端同时修改时，先读取 `revision`，再用 CLI 的 `--rev` 或 MCP 的 `expectedRev` 校验版本。Agent 页有记录时可展开「最近操作」查看最近 20 条。
 
-<details>
-<summary><strong>3. 浏览器重启后，我的配置还在吗？</strong></summary>
+## 排查问题
 
-- **泳道预设**保存在 `chrome.storage.local`，重启浏览器后**永久保留**。
-- **Space 绑定与 Agent 会话授权**保存在 `chrome.storage.session`，因为 Chromium 的 `windowId` 仅在单次会话内有效，重启后需要在各 Space 重新点选一次预设（并按需重新开启 Agent 授权）。
-</details>
+**窗口之间如何隔离？** EgoHeader 用 `windowId` 识别普通窗口，跟踪标签创建、关闭和跨窗口移动。每条 `declarativeNetRequest` 会话规则都限定在非空的 `tabIds` 列表上。没有匹配标签时不生成全局规则。
 
----
+```mermaid
+flowchart LR
+  A["结算联调 · 标签 11、12"] --> RA["x-tt-env = ppe_settle_a"]
+  B["回归对照 · 标签 21"] --> RB["x-tt-env = ppe_settle_b"]
+  C["日常浏览"] --> RC["不添加请求头"]
+  RA --> Site["同一个测试网址"]
+  RB --> Site
+  RC --> Site
+```
 
-## 七、本地开发与测试
+**工具栏的标记是什么意思？** 彩色短名表示该标签已被规则覆盖，`||` 表示暂停，`!` 表示已有配置但当前标签未被覆盖。请检查每行的勾选状态、域名和 Filter。
+
+**为什么仍看到旧环境？** 先核对实际请求的域名和请求类型，尤其是页面和 API 使用不同域名的情况。再试硬刷新或在开发者工具中禁用缓存。没有标签归属的请求（`tabId = -1`）不会应用 Space 规则。
+
+## 本地开发与测试
 
 ```bash
-pnpm run dev        # 监听模式实时构建 dist/
-pnpm run typecheck  # TypeScript 严格类型检查
-pnpm run test       # Vitest 单元测试 + Native Bridge / MCP 集成测试
-pnpm run check      # 全量检查（typecheck + test + build）
+pnpm run dev        # 监听变化并构建 dist/
+pnpm run typecheck  # TypeScript 类型检查
+pnpm run test       # Vitest 和 Native Messaging、CLI、MCP 集成测试
+pnpm run check      # 类型检查、测试、生产构建
 ```
 
 ## License

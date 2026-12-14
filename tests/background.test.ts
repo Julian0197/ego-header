@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, expect, it, vi } from 'vitest'
 import { NativeBridgeController } from '../src/background/native-bridge'
-import { getAgentPolicy, getBindings, getUndoMap, saveAgentPolicy } from '../src/background/state'
+import { getAgentPolicy, getBindings, getUndoMap, getWindowNames, saveAgentPolicy } from '../src/background/state'
 import { STORAGE_KEYS } from '../src/shared/constants'
 import type { ExtensionSnapshot, RuntimeRequest, SpaceBinding } from '../src/shared/types'
 
@@ -122,7 +122,12 @@ beforeEach(async () => {
   bridge = new NativeBridgeController({
     getSpaces: async () => {
       const bindings = await getBindings()
-      return initial.spaces.map((s) => ({ ...s, binding: bindings[s.windowId] || null }))
+      const names = await getWindowNames()
+      return initial.spaces.map((s) => ({
+        ...s,
+        name: names[s.windowId] || s.name,
+        binding: bindings[s.windowId] || null,
+      }))
     },
     syncRules: scheduleSync,
     notifyUi: () => {},
@@ -290,4 +295,154 @@ it('keeps serial revisions across off and denies a stale undo', async () => {
   await agent('undo', { undoId: off.undoId })
   expect((await getBindings())[1].revision).toBe(3)
   await expect(agent('undo', { undoId: off.undoId })).rejects.toThrow()
+})
+
+it('keeps custom window names when unbinding and never activates headers by renaming', async () => {
+  const named = await request({ type: 'RENAME_SPACE', windowId: 1, name: '结算联调' })
+  expect(named.spaces[0].name).toBe('结算联调')
+  expect(named.spaces[0].binding).toBeNull()
+  await expect(agent('spaces.list')).resolves.toMatchObject({ authorizedSpaces: [{ windowId: 1, alias: '结算联调' }] })
+  await expect(agent('headers.get', { space: '结算联调' })).resolves.toMatchObject({ windowId: 1, alias: '结算联调' })
+  await expect(request({ type: 'RENAME_SPACE', windowId: 2, name: '结算联调' })).rejects.toThrow(/已在其他窗口/)
+  await request({ type: 'RENAME_SPACE', windowId: 2, name: '未授权' })
+  await expect(agent('headers.get', { space: '未授权' })).rejects.toThrow(/未授权/)
+  await patch(1, { filter: filter('a.test'), headers: [header('x-tt-env')] })
+  await request({ type: 'UNBIND_SPACE', windowId: 1 })
+  expect((await snapshot()).spaces[0].name).toBe('结算联调')
+  expect((await request({ type: 'RENAME_SPACE', windowId: 1, name: '' })).spaces[0].name).toBe('a.test')
+})
+it('protects manual response rules and refuses global CSP', async () => {
+  const responseHeaders = [header('Content-Security-Policy', "default-src 'self'")]
+  await expect(patch(1, { responseHeaders, filter: { mode: 'all', domains: [] } })).rejects.toThrow()
+  await patch(1, { responseHeaders, filter: filter('a.test') })
+  await expect(agent('headers.use', { preset: 'off' })).rejects.toThrow()
+  await expect(agent('headers.set', { headers: [header('x-tt-env')], domains: ['b.test'] })).rejects.toThrow()
+  expect(JSON.stringify(await agent('headers.get'))).not.toContain('default-src')
+  expect(rules[0].action.responseHeaders?.[0].value).toBe("default-src 'self'")
+})
+it('uses the browser match result before opening with URL exceptions', async () => {
+  await patch(1, {
+    filter: { ...filter('a.test'), rules: [{ type: 'url', mode: 'exclude', value: '*/blocked/*' }] },
+    headers: [header('x-use-ppe')],
+  })
+  const testMatchOutcome = vi.fn().mockResolvedValue({ matchedRules: [{ ruleId: 2 }] })
+  Object.assign(chrome.declarativeNetRequest, { testMatchOutcome })
+  await expect(request({ type: 'CONTROLLED_OPEN', windowId: 1, url: 'https://a.test/blocked/url' })).rejects.toThrow()
+  expect(testMatchOutcome).toHaveBeenCalledWith(
+    expect.objectContaining({ tabId: 33, type: 'main_frame', method: 'get' })
+  )
+  expect(chrome.tabs.update).not.toHaveBeenCalled()
+})
+
+it('never drops advanced filters on Agent domain edits and rejects saving tab-specific presets', async () => {
+  const rules = [{ type: 'tab' as const, mode: 'include' as const, value: '11' }]
+  await patch(1, { headers: [header('x-tt-env')], filter: { ...filter('a.test'), rules } })
+  await agent('headers.set', { headers: [header('x-tt-env')], domains: ['b.test'] })
+  const b = (await getBindings())[1]
+  expect(b.filter).toEqual({ ...filter('b.test'), rules })
+  await expect(request({ type: 'SAVE_PRESET', preset: { ...b, name: 'tag' } })).rejects.toThrow(/标签/)
+})
+it('does not apply a response-only preset through the native bridge', async () => {
+  const saved = await request({
+    type: 'SAVE_PRESET',
+    preset: {
+      name: 'Policy',
+      color: '#111111',
+      shortName: 'policy',
+      filter: filter('a.test'),
+      headers: [],
+      responseHeaders: [header('content-security-policy', "img-src 'self'")],
+    },
+  })
+  await expect(agent('headers.use', { preset: 'Policy' })).rejects.toThrow(/响应头/)
+  expect(rules).toHaveLength(0)
+  await request({ type: 'APPLY_PRESET', presetId: saved.presets.find((p) => p.name === 'Policy')!.id, windowId: 1 })
+  expect(rules[0].action.responseHeaders?.[0].value).toBe("img-src 'self'")
+})
+
+it('retains checked and unchecked rows in a window, and restores only saved presets after restarting', async () => {
+  const headers = [header('x-first'), { ...header('x-second'), enabled: false }, header('x-third')]
+  await patch(1, { headers, filter: filter('a.test') })
+  const current = await snapshot()
+  expect(current.spaces.find((s) => s.windowId === 1)?.binding?.headers).toEqual(headers)
+  expect(current.spaces.find((s) => s.windowId === 2)?.binding).toBeNull()
+  const saved = await request({
+    type: 'SAVE_PRESET',
+    preset: { name: 'Checked', shortName: 'CK', color: '#059669', headers, filter: filter('a.test') },
+  })
+  const presetId = saved.presets.find((p) => p.name === 'Checked')!.id
+  await patch(1, { headers: [header('x-other')] })
+  await chrome.storage.session.clear()
+  expect((await snapshot()).spaces.every((s) => !s.binding)).toBe(true)
+  expect(rules).toHaveLength(0)
+  await request({ type: 'APPLY_PRESET', windowId: 2, presetId })
+  expect((await getBindings())[2]).toMatchObject({ headers, filter: filter('a.test') })
+  expect(rules).toHaveLength(1)
+  expect(rules[0].condition.tabIds).toEqual([22])
+  expect(rules[0].action.requestHeaders?.map((h) => h.header)).toEqual(['x-first', 'x-third'])
+})
+
+it('switches local Header edits without resetting the Space checkbox or leaking inactive rows', async () => {
+  const { switchGroupPatch } = await import('../src/ui/headerGroups')
+  const baseline = [header('x-private', 'hidden-draft-value'), { ...header('x-traffic-env'), enabled: false }]
+  const all = { mode: 'all' as const, domains: [] }
+  await patch(1, { headers: baseline, filter: all, paused: true })
+  const saved = await request({
+    type: 'SAVE_PRESET',
+    preset: {
+      name: 'Other',
+      color: '#334455',
+      shortName: 'OT',
+      headers: [header('x-use-ppe', '1')],
+      filter: filter('a.test'),
+    },
+  })
+  const group = saved.presets.find((p) => p.name === 'Other')!
+  const select = async (id: string | null) => {
+    const b = (await getBindings())[1]
+    await patch(1, switchGroupPatch(b, [group], id)!)
+  }
+  await select(group.id)
+  expect(rules).toHaveLength(0)
+  expect((await getBindings())[1].paused).toBe(true)
+  await patch(1, { headers: [header('x-tt-env', 'edited')], paused: false })
+  expect(rules[0].condition).toMatchObject({ tabIds: [11], requestDomains: ['a.test'] })
+  expect(JSON.stringify(await agent('spaces.list'))).not.toContain('hidden-draft-value')
+  expect(JSON.stringify(await agent('headers.get'))).not.toContain('hidden-draft-value')
+  await select(null)
+  expect((await getBindings())[1]).toMatchObject({ filter: all, headers: baseline, paused: false })
+  expect(rules[0].condition.tabIds).toEqual([11])
+  expect(rules[0].action.requestHeaders?.map((h) => h.header)).toEqual(['x-private'])
+  await select(group.id)
+  expect((await getBindings())[1].headers[0].value).toBe('edited')
+  expect((await getBindings())[1].drafts).toHaveLength(1)
+  expect((await snapshot()).presets.find((p) => p.id === group.id)?.headers).toEqual(group.headers)
+  expect((await getBindings())[2]).toBeUndefined()
+  await request({ type: 'UNDO_SPACE', windowId: 1 })
+  expect((await getBindings())[1].headers).toEqual(baseline)
+})
+
+it('keeps legacy restrictions intact and only enables a pending group on explicit opt-in', async () => {
+  const { headerActions } = await import('../src/ui/headerGroups')
+  const rows = [header('x-tt-env', 'pending')]
+  await patch(1, { headers: rows, filter: filter() })
+  chrome.runtime.sendMessage = vi.fn(async (msg: RuntimeRequest) => ({
+    ok: true,
+    data: await request(msg),
+  })) as unknown as typeof chrome.runtime.sendMessage
+  const actions = async () =>
+    headerActions((await snapshot()).spaces[0], { current: null }, vi.fn(), (msg) => {
+      throw new Error(msg)
+    })
+  expect((await actions()).enabled).toBe(false)
+  await (await actions()).patchBinding({ headers: rows })
+  expect(rules).toHaveLength(0)
+  await (await actions()).toggle(true)
+  expect(rules[0].condition.tabIds).toEqual([11])
+  expect(rules[0].condition.requestDomains).toBeUndefined()
+  await (await actions()).patchBinding({ filter: filter('a.test') })
+  await (await actions()).toggle(false)
+  expect(rules).toHaveLength(0)
+  await (await actions()).toggle(true)
+  expect(rules[0].condition.requestDomains).toEqual(['a.test'])
 })

@@ -208,7 +208,7 @@ export class NativeBridgeController {
     const matches = authorized.filter(
       (s) =>
         (Number.isInteger(asNum) && s.windowId === asNum) ||
-        (s.binding?.alias && s.binding.alias.toLowerCase() === q.toLowerCase()) ||
+        s.name.toLowerCase() === q.toLowerCase() ||
         (s.binding?.shortName && s.binding.shortName.toLowerCase() === q.toLowerCase())
     )
     if (Number.isInteger(asNum)) {
@@ -220,9 +220,7 @@ export class NativeBridgeController {
     if (matches.length === 1) return matches[0]
 
     const existsUnauthorized = spaces.some(
-      (s) =>
-        (Number.isInteger(asNum) && s.windowId === asNum) ||
-        (s.binding?.alias && s.binding.alias.toLowerCase() === q.toLowerCase())
+      (s) => (Number.isInteger(asNum) && s.windowId === asNum) || s.name.toLowerCase() === q.toLowerCase()
     )
     const e = new Error(
       existsUnauthorized ? `Space "${q}" 未授权给 Agent，请在 EgoHeader UI 中勾选授权` : `未找到在线 Space "${q}"`
@@ -266,7 +264,7 @@ export class NativeBridgeController {
         .filter((s) => policy.allowedWindowIds.includes(s.windowId))
         .map((s) => ({
           windowId: s.windowId,
-          alias: s.binding?.alias || `Space ${s.windowId.toString().slice(-2)}`,
+          alias: s.name,
           shortName: s.binding?.shortName || null,
           presetId: s.binding?.presetId || null,
           paused: s.binding?.paused ?? false,
@@ -297,7 +295,7 @@ export class NativeBridgeController {
       const target = await this.resolveAuthorizedWindow(p.space, policy.allowedWindowIds)
       return {
         windowId: target.windowId,
-        alias: target.binding?.alias || `Space ${target.windowId.toString().slice(-2)}`,
+        alias: target.name,
         revision: target.binding?.revision ?? target.revision,
         paused: target.binding?.paused ?? false,
         ruleInstalled: target.ruleInstalled,
@@ -351,7 +349,7 @@ export class NativeBridgeController {
         actor,
         action: 'headers.use',
         windowId: target.windowId,
-        spaceAlias: binding?.alias || target.binding?.alias,
+        spaceAlias: target.name,
         summary: presetQuery ? `切换到预设 ${presetQuery}` : '解除环境绑定',
         ok: true,
         undoId: undo.id,
@@ -409,11 +407,11 @@ export class NativeBridgeController {
       // Optional domain update if explicitly passed
       let nextFilter = current?.filter || { mode: 'domains' as const, domains: [] as string[] }
       if (Array.isArray(p.domains) && p.domains.length > 0) {
-        nextFilter = { mode: 'domains', domains: p.domains.map(String) }
+        nextFilter = { ...nextFilter, mode: 'domains', domains: p.domains.map(String) }
       } else if (nextFilter.mode === 'domains' && nextFilter.domains.length === 0 && target.activeTabOrigin) {
         // Convenience: auto-scope to active tab's host if Space had no domains yet
         try {
-          nextFilter = { mode: 'domains', domains: [new URL(target.activeTabOrigin).hostname] }
+          nextFilter = { ...nextFilter, mode: 'domains', domains: [new URL(target.activeTabOrigin).hostname] }
         } catch {
           // ignore
         }
@@ -432,7 +430,7 @@ export class NativeBridgeController {
         actor,
         action: env.cmd,
         windowId: target.windowId,
-        spaceAlias: binding?.alias,
+        spaceAlias: target.name,
         summary: changedNames.join(', '),
         ok: true,
         undoId: undo.id,
@@ -441,7 +439,7 @@ export class NativeBridgeController {
 
       return {
         windowId: target.windowId,
-        alias: binding?.alias,
+        alias: target.name,
         revision,
         changed: changedNames,
         filter: binding?.filter,
@@ -463,11 +461,12 @@ export class NativeBridgeController {
       for (const h of first.headers) {
         if (h.enabled) this.assertHeaderAllowed(h.name, policy.allowedHeaders)
       }
-      const { binding, undo, revision, ruleState, coveredTabs } = await changeSpace(
+      const { undo, revision, ruleState, coveredTabs } = await changeSpace(
         target.windowId,
         {
           patch: {
             headers: first.headers,
+            responseHeaders: first.responseHeaders,
             filter: first.filter,
             shortName: first.shortName,
             color: first.color,
@@ -483,7 +482,7 @@ export class NativeBridgeController {
         actor,
         action: 'headers.applyFile',
         windowId: target.windowId,
-        spaceAlias: binding?.alias,
+        spaceAlias: target.name,
         summary: `应用文件配置 ${first.name}`,
         ok: true,
         undoId: undo.id,
@@ -513,7 +512,7 @@ export class NativeBridgeController {
         actor,
         action: 'open',
         windowId: target.windowId,
-        spaceAlias: target.binding?.alias,
+        spaceAlias: target.name,
         summary: `受控打开 ${new URL(result.url).origin}`,
         ok: true,
       })
@@ -524,7 +523,6 @@ export class NativeBridgeController {
     if (env.cmd === 'undo') {
       const target = await this.resolveAuthorizedWindow(p.space, policy.allowedWindowIds)
       const {
-        binding,
         undo: undone,
         revision,
         ruleState,
@@ -540,7 +538,7 @@ export class NativeBridgeController {
         actor,
         action: 'undo',
         windowId: target.windowId,
-        spaceAlias: binding?.alias || target.binding?.alias,
+        spaceAlias: target.name,
         summary: `撤销: ${undone.summary}`,
         ok: true,
       })

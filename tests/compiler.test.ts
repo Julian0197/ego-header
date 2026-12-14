@@ -107,3 +107,70 @@ it('normalizes IDN host:port and rejects ambiguous URL pattern operators', () =>
   expect(parsed.urlPrefixes).toEqual(['||xn--fsqu00a.test:8080/'])
   expect(parsed.warnings).toHaveLength(2)
 })
+
+describe('advanced traffic controls', () => {
+  const csp = {
+    id: 'p',
+    name: 'Content-Security-Policy',
+    enabled: true,
+    operation: 'set' as const,
+    value: "default-src 'self'",
+  }
+  it('intersects tab selection with this window and narrows URL, resource and method together', () => {
+    const b = makeBinding({
+      windowId: 8,
+      filter: {
+        mode: 'domains',
+        domains: ['a.test'],
+        rules: [
+          { type: 'tab', mode: 'include', value: '80' },
+          { type: 'tab', mode: 'include', value: '90' },
+          { type: 'method', mode: 'include', value: 'POST' },
+          { type: 'resource', mode: 'include', value: 'xmlhttprequest' },
+          { type: 'url', mode: 'include', value: '*/api/*' },
+          { type: 'regex', mode: 'exclude', value: '/private/' },
+        ],
+      },
+    })
+    const { rules } = compileSessionRules({ 8: b }, { 8: [80, 81, -1], 9: [90] })
+    expect(rules).toHaveLength(2)
+    expect(rules[0].condition).toMatchObject({
+      tabIds: [80],
+      requestDomains: ['a.test'],
+      regexFilter: expect.stringContaining('/api/'),
+      requestMethods: ['post'],
+      resourceTypes: ['xmlhttprequest'],
+    })
+    expect(rules[1]).toMatchObject({
+      priority: 2,
+      action: { type: 'allow' },
+      condition: { tabIds: [80], regexFilter: '/private/' },
+    })
+    expect(compileSessionRules({ 8: b }, { 8: [81] }).rules).toHaveLength(0)
+  })
+  it('applies response-only CSP with an explicit scope', () => {
+    const b = makeBinding({ windowId: 8, headers: [], responseHeaders: [csp] })
+    const [rule] = compileSessionRules({ 8: b }, { 8: [81] }).rules
+    expect(rule.condition.tabIds).toEqual([81])
+    expect(rule.action.requestHeaders).toBeUndefined()
+    expect(rule.action.responseHeaders).toEqual([{ header: csp.name, operation: 'set', value: csp.value }])
+  })
+  it('never broadens conflicting or invalid constraints', () => {
+    const b = makeBinding({
+      windowId: 8,
+      filter: {
+        mode: 'domains',
+        domains: ['a.test'],
+        rules: [
+          { type: 'resource', mode: 'include', value: 'image' },
+          { type: 'resource', mode: 'exclude', value: 'image' },
+        ],
+      },
+    })
+    expect(compileSessionRules({ 8: b }, { 8: [80] }).rules).toEqual([])
+    expect(
+      compileSessionRules({ 8: { ...b, responseHeaders: [csp], filter: { mode: 'all', domains: [] } } }, { 8: [80] })
+        .rules
+    ).toEqual([])
+  })
+})

@@ -2,6 +2,7 @@ import { Bot, Check, Copy, Plug, Plus, RefreshCw, RotateCcw, Terminal, X } from 
 import { useState } from 'react'
 import type { ExtensionSnapshot, SpaceSummary } from '../../shared/types'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
+import { spaceLabel } from '../labels'
 import { GlassSwitch, StatusPill } from './Primitives'
 
 export function AgentPanel({
@@ -65,7 +66,9 @@ export function AgentPanel({
   const server = mcpSnippet ? JSON.parse(mcpSnippet).mcpServers['ego-header'] : null
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
   const cli = server ? `${quote(server.command)} ${quote(server.args[0])}` : ''
-  const cliSnippet = `${cli} spaces\n${cli} set --instance ${bridgeStatus.instancePid} --space ${selectedSpace?.windowId} x-tt-env=ppe_fix`
+  const alias = selectedSpace?.customName
+  const target = alias && !alias.startsWith('--') && !/^\d+$/.test(alias) ? quote(alias) : selectedSpace?.windowId
+  const cliSnippet = `${cli} spaces\n${cli} get --instance ${bridgeStatus.instancePid} --space ${target}`
 
   const copyText = async (kind: 'mcp' | 'cli', text: string) => {
     await navigator.clipboard.writeText(text)
@@ -85,8 +88,8 @@ export function AgentPanel({
               <Plug className="h-4 w-4" />
             </div>
             <div>
-              <div className="text-[13px] font-semibold">本机桥接总开关（仅本次浏览器会话）</div>
-              <div className="text-[11px] text-slate-500">
+              <div className="text-body font-semibold">允许本次会话连接 Agent</div>
+              <div className="text-caption text-slate-500">
                 Native Host: <code>{bridgeStatus.hostName}</code> · ID:{' '}
                 <code>{bridgeStatus.extensionId.slice(0, 12)}...</code>
               </div>
@@ -117,7 +120,7 @@ export function AgentPanel({
         </div>
 
         {bridgeStatus.lastError && agentPolicy.enabled && !bridgeStatus.connected && (
-          <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-2.5 py-1.5 text-[11px] text-amber-900">
+          <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-2.5 py-1.5 text-caption text-amber-900">
             连接提示：{bridgeStatus.lastError}。请先在项目目录运行 <code>pnpm run install:native</code>{' '}
             注册本机助手（ego lite 与 Chrome 共用同一路径）。
           </div>
@@ -155,10 +158,10 @@ export function AgentPanel({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Bot className="h-4 w-4 text-sky-600" />
-            <span className="text-[13px] font-semibold">Space 授权与 Header 白名单</span>
+            <span className="text-body font-semibold">Space 授权与 Header 白名单</span>
           </div>
           {selectedSpace && (
-            <label className="inline-flex cursor-pointer items-center gap-2 text-[12px]">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-label">
               <span>允许 Agent 操作当前 Space</span>
               <GlassSwitch
                 checked={isCurrentAuthorized}
@@ -171,41 +174,43 @@ export function AgentPanel({
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div>
-            <div className="mb-1.5 text-[11px] text-slate-500">已授权的在线 Spaces（仅限本次会话）：</div>
+            <div className="mb-1.5 text-caption text-slate-500">勾选允许 Agent 操作的 Space</div>
             <div className="flex flex-wrap gap-1.5">
               {spaces.map((s) => {
                 const checked = agentPolicy.allowedWindowIds.includes(s.windowId)
-                const label = s.binding?.alias || `Space ${s.windowId.toString().slice(-2)}`
+                const label = spaceLabel(s)
                 return (
                   <label
                     key={s.windowId}
-                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[12px] ${
+                    title={spaceLabel(s, true)}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1 text-label ${
                       checked ? 'border-sky-300 bg-sky-50 text-sky-900' : 'border-slate-200 bg-white/80 text-slate-700'
                     }`}
                   >
                     <input
                       type="checkbox"
                       className="ego-checkbox !h-3.5 !w-3.5"
+                      aria-label={spaceLabel(s, true)}
                       checked={checked}
                       onChange={() => void toggleWindowAuth(s.windowId)}
                     />
-                    <span>{label}</span>
-                    {s.binding?.shortName && (
-                      <span className="rounded bg-white/80 px-1 text-[10px] text-slate-500">{s.binding.shortName}</span>
-                    )}
+                    <span className="max-w-[220px] truncate">{label}</span>
                   </label>
                 )
               })}
             </div>
+            <p className="mt-2 text-caption text-slate-600">
+              用铅笔命名后，Agent 可按名字操作。重启后需重新命名和授权。
+            </p>
           </div>
 
           <div>
-            <div className="mb-1.5 text-[11px] text-slate-500">允许 Agent 修改的 Header 白名单（敏感头永久禁止）：</div>
+            <div className="mb-1.5 text-caption text-slate-500">允许 Agent 修改的 Header</div>
             <div className="flex flex-wrap gap-1">
               {agentPolicy.allowedHeaders.map((h) => (
                 <span
                   key={h}
-                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px]"
+                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-caption"
                 >
                   {h}
                   <button
@@ -235,37 +240,36 @@ export function AgentPanel({
         </div>
       </div>
 
-      {/* Audit log */}
-      <div className="glass-card flex flex-col gap-2 p-3.5">
-        <div className="text-[13px] font-semibold">最近操作记录</div>
-        {auditLog.length === 0 ? (
-          <div className="py-4 text-center text-[12px] text-slate-400">暂无操作记录</div>
-        ) : (
-          <div className="ego-scroll max-h-[220px] flex flex-col gap-1">
+      {auditLog.length > 0 && (
+        <details className="glass-card px-3.5 py-2.5">
+          <summary className="cursor-pointer text-label text-slate-600">
+            最近操作（{Math.min(20, auditLog.length)}）
+          </summary>
+          <div className="ego-scroll mt-2 max-h-[220px] flex flex-col gap-1">
             {auditLog.slice(0, 20).map((entry) => (
               <div
                 key={entry.id}
-                className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white/80 px-2.5 py-1.5 text-[11px]"
+                className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white/80 px-2.5 py-1.5 text-caption"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-micro ${
                       entry.actor === 'user' ? 'bg-slate-100 text-slate-600' : 'bg-sky-100 text-sky-800'
                     }`}
                   >
-                    {entry.actor.toUpperCase()}
+                    {entry.actor === 'user' ? '手动' : entry.actor.toUpperCase()}
                   </span>
                   <span className="truncate text-slate-800">
-                    {entry.spaceAlias ? `[${entry.spaceAlias}] ` : ''}
+                    {entry.windowId != null && '[' + (entry.spaceAlias || 'Space ' + entry.windowId) + '] '}
                     {entry.summary}
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  <span className="text-[10px] text-slate-400">{new Date(entry.ts).toLocaleTimeString()}</span>
+                  <span className="text-micro text-slate-400">{new Date(entry.ts).toLocaleTimeString()}</span>
                   {entry.undoId && entry.windowId && snapshot.lastUndoByWindow[entry.windowId]?.id === entry.undoId && (
                     <button
                       type="button"
-                      className="ego-btn !px-1.5 !py-0.5 !text-[10px]"
+                      className="ego-btn !px-1.5 !py-0.5 !text-micro"
                       onClick={() => void handleUndo(entry.windowId, entry.undoId)}
                     >
                       <RotateCcw className="h-3 w-3" /> 撤销
@@ -275,8 +279,8 @@ export function AgentPanel({
               </div>
             ))}
           </div>
-        )}
-      </div>
+        </details>
+      )}
     </div>
   )
 }

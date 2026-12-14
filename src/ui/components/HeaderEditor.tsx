@@ -1,4 +1,4 @@
-import { ClipboardPaste, Eye, EyeOff, Plus, ShieldAlert, Trash2 } from 'lucide-react'
+import { ClipboardPaste, Eye, EyeOff, Plus, Save, ShieldAlert, Trash2, Upload } from 'lucide-react'
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { isSensitiveHeaderName, parseBulkHeadersText, validateHeaderRow } from '../../shared/compiler'
 import { makeId } from '../../shared/constants'
@@ -13,12 +13,16 @@ export function HeaderEditor({
   ref,
   headers,
   onChange,
+  onImport,
+  onSavePreset,
   compact = false,
   isAllDomains = false,
 }: {
   headers: HeaderRow[]
   ref?: Ref<HeaderEditorHandle>
   onChange: (next: HeaderRow[]) => Promise<boolean>
+  onImport?: () => void
+  onSavePreset?: () => void
   compact?: boolean
   isAllDomains?: boolean
 }) {
@@ -55,6 +59,12 @@ export function HeaderEditor({
   const signature = JSON.stringify(headers)
   useEffect(() => cancel, [])
   useEffect(() => {
+    // A toolbar popup can disappear before the debounce timer fires.
+    const savePending = () => void flush()
+    window.addEventListener('pagehide', savePending)
+    return () => window.removeEventListener('pagehide', savePending)
+  }, [onChange])
+  useEffect(() => {
     if (pending.current && lastSubmitted.current === signature) return
     cancel()
     setDraft(headers)
@@ -71,7 +81,13 @@ export function HeaderEditor({
   }
 
   const updateRow = (id: string, patch: Partial<HeaderRow>, immediate = false) => {
-    const next = draft.map((row) => (row.id === id ? { ...row, ...patch } : row))
+    const next = draft.map((row) => {
+      if (row.id !== id) return row
+      const updated = { ...row, ...patch }
+      if (isAllDomains && patch.name && isSensitiveHeaderName(patch.name) && !isSensitiveHeaderName(row.name))
+        updated.enabled = false
+      return updated
+    })
     commit(next, immediate)
   }
 
@@ -90,44 +106,50 @@ export function HeaderEditor({
   const handleBulkApply = () => {
     const parsed = parseBulkHeadersText(bulkText)
     if (parsed.length > 0) {
-      commit([...draft, ...parsed], true)
+      commit(
+        [
+          ...draft,
+          ...parsed.map((h) => (isAllDomains && isSensitiveHeaderName(h.name) ? { ...h, enabled: false } : h)),
+        ],
+        true
+      )
     }
     setBulkText('')
     setShowBulk(false)
   }
 
+  const empty = draft.length === 0
+  const sensitiveRows = isAllDomains && draft.some((h) => isSensitiveHeaderName(h.name))
   const hasSensitiveOnAll = isAllDomains && draft.some((h) => h.enabled && isSensitiveHeaderName(h.name))
 
   return (
     <div className="flex flex-col gap-1.5">
-      {hasSensitiveOnAll && (
-        <div className="flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/90 px-2 py-1 text-[11px] text-amber-800">
+      {sensitiveRows && (
+        <div className="flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/90 px-2 py-1 text-caption text-amber-800">
           <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-          <span>当前对「全部站点」启用了敏感头（如 Authorization/Cookie），建议限定目标域名。</span>
+          <span>
+            {hasSensitiveOnAll
+              ? '敏感头可能发往此 Space 的所有网站。建议用 Filter 指定域名。'
+              : '新增的敏感头默认不勾选。请先在 Filter 指定域名，再勾选需要的行。'}
+          </span>
         </div>
       )}
 
-      {draft.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300/80 bg-white/50 px-3 py-4 text-center text-[12px] text-slate-500">
-          暂无 Header，点下方「+ 添加」或批量粘贴 <code className="rounded bg-slate-100 px-1">x-tt-env: ppe_a</code>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-1">
-          {draft.map((row) => {
+      {!empty && (
+        <div className="divide-y divide-slate-200/80 overflow-hidden rounded-xl border border-slate-200 bg-white">
+          {draft.map((row, rowIndex) => {
             const check = row.name.trim() ? validateHeaderRow(row) : { valid: true }
             const sensitive = isSensitiveHeaderName(row.name)
             const masked = sensitive && !revealedIds[row.id]
             return (
               <div
                 key={row.id}
-                className={`group flex items-center gap-1.5 rounded-xl border px-2 transition-colors ${
-                  compact ? 'h-[36px]' : 'h-[40px]'
-                } ${
+                className={`flex items-center gap-3 px-2.5 transition-colors ${compact ? 'h-[36px]' : 'h-[40px]'} ${
                   !check.valid
-                    ? 'border-rose-300 bg-rose-50/60'
+                    ? 'bg-rose-50 text-rose-800'
                     : row.enabled
-                      ? 'border-slate-200/90 bg-white/90'
-                      : 'border-slate-200/50 bg-white/45 opacity-65'
+                      ? 'text-slate-900 focus-within:bg-sky-50'
+                      : 'bg-slate-50/60 text-slate-500 focus-within:bg-sky-50'
                 }`}
                 title={!check.valid ? check.reason : undefined}
               >
@@ -136,14 +158,14 @@ export function HeaderEditor({
                   className="ego-checkbox"
                   checked={row.enabled}
                   onChange={(e) => updateRow(row.id, { enabled: e.target.checked }, true)}
-                  aria-label={`启用 ${row.name || 'Header'}`}
+                  aria-label={row.name ? '启用 ' + row.name : '启用第 ' + (rowIndex + 1) + ' 行'}
                 />
 
                 {!compact && (
                   <button
                     type="button"
                     onClick={() => updateRow(row.id, { operation: row.operation === 'set' ? 'remove' : 'set' }, true)}
-                    className={`shrink-0 cursor-pointer rounded-md border px-1.5 py-0.5 text-[10px] ${
+                    className={`w-10 shrink-0 cursor-pointer rounded-md border py-0.5 text-micro ${
                       row.operation === 'remove'
                         ? 'border-rose-200 bg-rose-50 text-rose-700'
                         : 'border-sky-200 bg-sky-50 text-sky-700'
@@ -157,24 +179,26 @@ export function HeaderEditor({
                 <input
                   type="text"
                   value={row.name}
+                  title={row.name}
+                  aria-label={`第 ${rowIndex + 1} 行请求头名称`}
                   placeholder="Header Name"
                   onChange={(e) => updateRow(row.id, { name: e.target.value })}
-                  className={`min-w-0 bg-transparent text-[12px] text-slate-900 outline-none placeholder:text-slate-400 ${
-                    compact ? 'w-[38%]' : 'w-[34%]'
+                  className={`min-w-0 shrink-0 border-r border-slate-200 bg-transparent pr-2 text-body outline-none placeholder:text-slate-400 focus:border-sky-300 ${
+                    compact ? 'w-[28%]' : 'w-[32%]'
                   }`}
                 />
 
-                <span className="text-slate-300">:</span>
-
                 {row.operation === 'remove' ? (
-                  <span className="flex-1 text-[11px] text-rose-500">移除该请求头</span>
+                  <span className="flex-1 text-caption text-rose-500">移除该请求头</span>
                 ) : (
                   <input
                     type={masked ? 'password' : 'text'}
                     value={row.value}
+                    title={sensitive ? undefined : row.value}
+                    aria-label={`第 ${rowIndex + 1} 行请求头值`}
                     placeholder="Value"
                     onChange={(e) => updateRow(row.id, { value: e.target.value })}
-                    className="min-w-0 flex-1 bg-transparent text-[12px] text-slate-700 outline-none placeholder:text-slate-400"
+                    className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-slate-400"
                   />
                 )}
 
@@ -206,6 +230,8 @@ export function HeaderEditor({
       {showBulk && (
         <div className="glass-card flex flex-col gap-1.5 p-2">
           <textarea
+            autoFocus
+            aria-label="批量粘贴请求头"
             rows={3}
             value={bulkText}
             onChange={(e) => setBulkText(e.target.value)}
@@ -223,14 +249,34 @@ export function HeaderEditor({
         </div>
       )}
 
-      <div className="flex items-center gap-1.5 pt-0.5">
-        <button type="button" className="ego-btn" onClick={addRow}>
-          <Plus className="h-3.5 w-3.5" /> 添加 Header
-        </button>
-        <button type="button" className="ego-btn" onClick={() => setShowBulk((v) => !v)}>
-          <ClipboardPaste className="h-3.5 w-3.5" /> 批量粘贴
-        </button>
-      </div>
+      {!showBulk && (
+        <div className={empty ? 'glass-card flex flex-col items-center gap-2.5 px-2 py-3' : ''}>
+          {empty && <p className="text-body font-semibold text-slate-700">还没有请求头</p>}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button type="button" className={empty ? 'ego-btn ego-btn-primary' : 'ego-btn'} onClick={addRow}>
+              <Plus className="h-3.5 w-3.5" /> 添加 Header
+            </button>
+            <button type="button" className="ego-btn" onClick={() => setShowBulk((v) => !v)}>
+              <ClipboardPaste className="h-3.5 w-3.5" /> 批量粘贴
+            </button>
+            {onImport && (
+              <button type="button" className="ego-btn" onClick={onImport} title="从文件或粘贴的 JSON 导入配置">
+                <Upload className="h-3.5 w-3.5" /> {empty && !onSavePreset ? '导入配置' : '导入'}
+              </button>
+            )}
+            {onSavePreset && (
+              <button
+                type="button"
+                className="ml-auto inline-flex cursor-pointer items-center gap-1 py-1 text-label text-sky-700 hover:text-sky-900"
+                onClick={onSavePreset}
+                title="保存到本机，在其他 Space 或重启后复用"
+              >
+                <Save className="h-3.5 w-3.5" /> 保存为组
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

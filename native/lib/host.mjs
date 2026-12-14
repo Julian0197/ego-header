@@ -1,11 +1,16 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { attachJsonLineReader, createNativeMessageReader, writeJsonLine, writeNativeMessage } from './protocol.mjs'
+
+const execFileAsync = promisify(execFile)
+export const MAX_NATIVE_MESSAGE_BYTES = 512 * 1024
+const legacyBrowserCache = new Map()
 
 export function mcpConfig() {
   const binPath = fileURLToPath(new URL('../bin/ego-header.mjs', import.meta.url))
@@ -14,6 +19,13 @@ export function mcpConfig() {
 
 export function getHostsDir() {
   return process.env.EGOHEADER_HOSTS_DIR || path.join(os.homedir(), '.ego-header', 'hosts')
+}
+
+function parseBrowserFromComm(command) {
+  const name = path.basename(command.trim()).toLowerCase()
+  if (name === 'ego lite') return 'Ego Lite'
+  if (name === 'google chrome' || name === 'google chrome for testing') return 'Chrome'
+  return null
 }
 
 // Ego Lite and Chrome can send the same UA. Inspect only our parent executable
@@ -34,13 +46,36 @@ export function browserName(legacyHostPid) {
       encoding: 'utf8',
       timeout: 500,
     })
-    const name = path.basename(command.trim()).toLowerCase()
-    if (name === 'ego lite') return 'Ego Lite'
-    if (name === 'google chrome' || name === 'google chrome for testing') return 'Chrome'
+    return parseBrowserFromComm(command)
   } catch {
     // An instance PID still identifies this browser when ps isn't available.
   }
   return null
+}
+
+export async function resolveLegacyBrowserName(legacyHostPid) {
+  if (process.platform !== 'darwin' || !Number.isSafeInteger(legacyHostPid) || legacyHostPid <= 0) return null
+  if (legacyBrowserCache.has(legacyHostPid)) return legacyBrowserCache.get(legacyHostPid)
+  let resolved = null
+  try {
+    const { stdout: ppidOut } = await execFileAsync('/bin/ps', ['-p', String(legacyHostPid), '-o', 'ppid='], {
+      encoding: 'utf8',
+      timeout: 500,
+    })
+    const pid = ppidOut.trim()
+    if (/^\d+$/.test(pid)) {
+      const { stdout: commOut } = await execFileAsync('/bin/ps', ['-p', pid, '-o', 'comm='], {
+        encoding: 'utf8',
+        timeout: 500,
+      })
+      resolved = parseBrowserFromComm(commOut)
+    }
+  } catch {
+    // Ignore when ps isn't available or process exited.
+  }
+  if (legacyBrowserCache.size >= 64) legacyBrowserCache.clear()
+  legacyBrowserCache.set(legacyHostPid, resolved)
+  return resolved
 }
 
 export function startNativeHost({ stdin = process.stdin, stdout = process.stdout, hostsDir = getHostsDir() } = {}) {
@@ -90,6 +125,23 @@ export function startNativeHost({ stdin = process.stdin, stdout = process.stdout
       }
 
       const id = crypto.randomUUID()
+      const outbound = {
+        type: 'request',
+        id,
+        actor: msg.actor === 'mcp' ? 'mcp' : 'cli',
+        cmd: msg.cmd,
+        params: msg.params || {},
+      }
+      if (Buffer.byteLength(JSON.stringify(outbound), 'utf8') > MAX_NATIVE_MESSAGE_BYTES) {
+        writeJsonLine(client, {
+          ok: false,
+          code: 'PAYLOAD_TOO_LARGE',
+          error: `请求体超过 ${Math.floor(MAX_NATIVE_MESSAGE_BYTES / 1024)} KiB 上限，已拒绝发送以保护桥接连接`,
+        })
+        client.end()
+        return
+      }
+
       const timer = setTimeout(() => {
         pending.delete(id)
         writeJsonLine(client, { ok: false, code: 'TIMEOUT', error: '扩展响应超时' })
@@ -97,26 +149,43 @@ export function startNativeHost({ stdin = process.stdin, stdout = process.stdout
       }, 15_000)
 
       pending.set(id, { socket: client, timer })
-      writeNativeMessage(stdout, {
-        type: 'request',
-        id,
-        actor: msg.actor === 'mcp' ? 'mcp' : 'cli',
-        cmd: msg.cmd,
-        params: msg.params || {},
-      })
+      writeNativeMessage(stdout, outbound)
     })
   })
 
-  server.on('error', () => {
-    // Surface cleanly without crashing stdio bridge
+  let listening = false
+  let listenError = null
+  let pendingHello = false
+
+  const emitHelloAck = () => {
+    if (!pendingHello) return
+    if (listenError) {
+      pendingHello = false
+      writeNativeMessage(stdout, {
+        type: 'hello_error',
+        pid: process.pid,
+        error: `本地桥接 Socket 监听失败: ${listenError.message || String(listenError)}`,
+      })
+      return
+    }
+    if (!listening) return
+    pendingHello = false
+    writeNativeMessage(stdout, { type: 'hello_ack', pid: process.pid, socketPath, mcpConfig: mcpConfig() })
+  }
+
+  server.on('error', (err) => {
+    listenError = err
+    emitHelloAck()
   })
 
   server.listen(socketPath, () => {
+    listening = true
     try {
       fs.chmodSync(socketPath, 0o600)
     } catch {
       // ignore
     }
+    emitHelloAck()
   })
 
   createNativeMessageReader(
@@ -129,7 +198,8 @@ export function startNativeHost({ stdin = process.stdin, stdout = process.stdout
           browser: msg.browser || null,
           strictWindowId: msg.strictWindowId === true,
         }
-        writeNativeMessage(stdout, { type: 'hello_ack', pid: process.pid, socketPath, mcpConfig: mcpConfig() })
+        pendingHello = true
+        emitHelloAck()
         return
       }
       if (msg.type === 'response' && typeof msg.id === 'string') {

@@ -210,3 +210,37 @@ test('native handshake returns the same absolute launch config as mcp-config', a
   assert.deepEqual((await response).mcpConfig, expected)
   assert.ok(path.isAbsolute(expected.mcpServers['ego-header'].command))
 })
+
+test('MCP validates arguments strictly and socket EOF fails fast instead of waiting for timeout', async (t) => {
+  const net = await import('node:net')
+  const hostsDir = fs.mkdtempSync('/tmp/egoh-mcp-val-')
+  t.after(() => fs.rmSync(hostsDir, { recursive: true, force: true }))
+
+  // Fast-fail on abrupt EOF without waiting 1500ms
+  const eofServer = net.createServer((socket) => socket.end())
+  await new Promise((resolve) => eofServer.listen(path.join(hostsDir, '500.sock'), resolve))
+  t.after(() => eofServer.close())
+
+  const started = Date.now()
+  await assert.rejects(sendBridgeCommand('spaces.list', {}, { hostsDir }), { code: 'SOCKET_CLOSED' })
+  assert.ok(Date.now() - started < 800, 'EOF socket should reject immediately, not wait for 1500ms timeout')
+
+  // String instancePid & empty space rejected with INVALID_ARGUMENT
+  await assert.rejects(
+    handleMcpRequest(
+      { method: 'tools/call', params: { name: 'ego_header_spaces', arguments: { instancePid: '200' } } },
+      { hostsDir }
+    ),
+    { code: 'INVALID_ARGUMENT' }
+  )
+  await assert.rejects(
+    handleMcpRequest(
+      {
+        method: 'tools/call',
+        params: { name: 'ego_header_set', arguments: { space: '', headers: [{ name: 'x-tt-env', value: 'a' }] } },
+      },
+      { hostsDir }
+    ),
+    { code: 'INVALID_ARGUMENT' }
+  )
+})

@@ -192,18 +192,18 @@ Task Space 编号和扩展窗口 ID 是两套编号。CLI 通过该任务中的�
 <details>
 <summary>全部 9 个 MCP 工具与参数</summary>
 
-所有工具都接受可选的 `instancePid`。`space` 可以传窗口别名或窗口 ID，只有一个授权窗口时可以省略。
+所有工具都接受可选的 `instancePid`。只读工具只有一个授权窗口时可省略 `space`；**所有写操作（含 `open`、`undo`）都必须显式传入非空 `space`**，并建议附带 `expectedRev` 防并发覆盖。
 
 | 工具 | 用途 | 其他参数 |
 | --- | --- | --- |
 | `ego_header_spaces` | 列出已授权窗口、白名单请求头和可用组。简版省略值和详细配置 | `brief?` |
 | `ego_header_get` | 读取配置、`revision` 与规则安装状态 | `space?` |
-| `ego_header_use` | 切换到指定组，传 `off` 解除绑定 | `preset`, `space?`, `expectedRev?` |
-| `ego_header_set` | 设置白名单请求头，可指定域名 | `headers`, `domains?`, `space?`, `expectedRev?` |
-| `ego_header_pause` | 暂停或恢复，保留配置 | `paused`, `space?`, `expectedRev?` |
-| `ego_header_unset` | 移除所有同名白名单请求头 | `names`, `space?`, `expectedRev?` |
-| `ego_header_open` | 确认规则匹配后打开网址 | `url`, `active?`, `space?` |
-| `ego_header_undo` | 撤销该窗口最近一次可撤销的 Agent 修改 | `undoId?`, `space?` |
+| `ego_header_use` | 切换到指定组，传 `off` 解除绑定 | `space`, `preset`, `expectedRev?` |
+| `ego_header_set` | 设置白名单请求头，可指定域名 | `space`, `headers`, `domains?`, `expectedRev?` |
+| `ego_header_pause` | 暂停或恢复，保留配置 | `space`, `paused`, `expectedRev?` |
+| `ego_header_unset` | 移除所有同名白名单请求头 | `space`, `names`, `expectedRev?` |
+| `ego_header_open` | 确认规则匹配后打开网址 | `space`, `url`, `active?`, `expectedRev?` |
+| `ego_header_undo` | 撤销该窗口最近一次可撤销的 Agent 修改 | `space`, `undoId?`, `expectedRev?` |
 | `ego_header_site_summary` | 查看 Cookie 属性、Storage 键名和大小，不返回原始值 | `tabId?`, `space?` |
 
 </details>

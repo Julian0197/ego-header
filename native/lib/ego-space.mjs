@@ -1,23 +1,34 @@
 import { execFile } from 'node:child_process'
+import crypto from 'node:crypto'
 import { promisify } from 'node:util'
-import { briefSpaces, sendBridgeCommand } from './client.mjs'
+import { briefSpaces, discoverLiveHosts, sendBridgeCommand } from './client.mjs'
+
+export const RESOLVED_HOST = Symbol('egoheader.resolvedHost')
 
 // Run only in a task already owned by the caller. No claims, page navigation or
 // profile selection. The browser API uses a tab target, never the Space number.
 async function taskWindowId(id) {
+  const nonce = `EGOHEADER_${crypto.randomBytes(6).toString('hex')}`
   const program = `
     const id = ${id}
+    const nonce = '${nonce}'
     const entry = (await listTaskSpaces()).find(s => s.id === id)
     if (entry?.ownership !== 'agent') {
-      console.log('EGOHEADER NOT_CONTROLLED')
+      console.log(nonce + ' NOT_CONTROLLED')
     } else {
       const task = await taskSpace(id)
       const tabs = await task.tabs()
       const tab = tabs.find(t => t.active) ?? tabs[0]
       if (task.spaceId !== id || task.ownership !== 'agent' || !tab?.targetId) throw new Error('No active target')
       const {windowId} = await task.cdp('Browser.getWindowForTarget', {targetId: tab.targetId}, {timeout:3000})
-      if (!(await task.tabs()).some(t => t.targetId === tab.targetId)) throw new Error('Target moved')
-      console.log('EGOHEADER ' + windowId)
+      const afterEntry = (await listTaskSpaces()).find(s => s.id === id)
+      if (afterEntry?.ownership !== 'agent') {
+        console.log(nonce + ' NOT_CONTROLLED')
+      } else if (!(await task.tabs()).some(t => t.targetId === tab.targetId)) {
+        throw new Error('Target moved')
+      } else {
+        console.log(nonce + ' ' + windowId)
+      }
     }`
   let output
   try {
@@ -32,11 +43,12 @@ async function taskWindowId(id) {
         : 'Ego Lite 未返回可验证的窗口，请确认任务仍在当前 Agent 控制下'
     )
   }
-  if (output.includes('EGOHEADER NOT_CONTROLLED'))
+  if (output.includes(`${nonce} NOT_CONTROLLED`))
     throw Object.assign(new Error('该 Task Space 不存在或不由 Agent 控制。日常窗口请用 --instance 和 --space。'), {
       code: 'NOT_CONTROLLED',
     })
-  const matches = [...output.matchAll(/^EGOHEADER ([1-9]\d*)$/gm)]
+  const lineRe = new RegExp(`^(?:${nonce}|EGOHEADER) ([1-9]\\d*)$`, 'gm')
+  const matches = [...output.matchAll(lineRe)]
   if (matches.length !== 1 || !Number.isSafeInteger(Number(matches[0][1]))) throw new Error('无法确认 Ego Lite 窗口 ID')
   return Number(matches[0][1])
 }
@@ -46,15 +58,26 @@ export async function resolveEgoSpace(rawId, instancePid) {
     throw new Error('--ego-space 需要有效的 Task Space 数字 ID')
   const taskSpaceId = Number(rawId)
   const windowId = await taskWindowId(taskSpaceId)
-  const { instances } = briefSpaces(await sendBridgeCommand('spaces.list', {}, { instancePid }))
+  const liveHosts = await discoverLiveHosts(undefined, { instancePid })
+  const data = await sendBridgeCommand('spaces.list', {}, { instancePid, host: liveHosts.length === 1 ? liveHosts[0] : undefined })
+  const { instances } = briefSpaces(data)
   const candidates = instances.filter((i) => i.browserName === 'Ego Lite')
   if (candidates.length > 1)
     throw Object.assign(new Error('多个 Ego Lite 实例，请同时指定 --instance'), { code: 'AMBIGUOUS_SPACE' })
   const host = candidates[0]
+  if (host?.agentDisabled)
+    throw Object.assign(new Error('Ego Lite 中的 EgoHeader Agent 总开关已关闭，请在管理页 → Agent 开启连接'), {
+      code: 'AGENT_DISABLED',
+    })
   const target = host?.authorizedSpaces.find((s) => s.windowId === windowId)
   if (!target)
     throw Object.assign(new Error(`未找到已授权的 Ego Lite 窗口 ${windowId}，请核对实例并在 Agent 页手动授权。`), {
       code: 'NEEDS_USER_GRANT',
     })
-  return { taskSpaceId, instancePid: host.instancePid, ...target }
+  const result = { taskSpaceId, instancePid: host.instancePid, ...target }
+  const matchedLiveHost = liveHosts.find((h) => h.meta?.pid === host.instancePid)
+  if (matchedLiveHost) {
+    Object.defineProperty(result, RESOLVED_HOST, { value: matchedLiveHost, enumerable: false })
+  }
+  return result
 }

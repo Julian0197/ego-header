@@ -14,12 +14,31 @@ export function launcher(host = false, node = process.execPath) {
   return `#!/bin/sh\nexec ${quote(node)} ${quote(script)}${host ? ' --host' : ''} "$@"\n`
 }
 
+export function assertSupportedPlatform() {
+  if (process.platform === 'win32') {
+    throw new Error('暂不支持在 Windows 上自动安装 Native Host / Shell CLI，请在 macOS 或 Linux 上运行')
+  }
+}
+
+export function writeFileAtomic(filePath, content, mode) {
+  const dir = path.dirname(filePath)
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const tmp = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}`)
+  fs.writeFileSync(tmp, content, mode !== undefined ? { mode } : 'utf8')
+  if (mode !== undefined) fs.chmodSync(tmp, mode)
+  fs.renameSync(tmp, filePath)
+}
+
 // Only migrate generated scripts for this checkout, including pre-Skill hosts.
 export function checkLauncher(file, host) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false })
   if (!stat) return
   const body = stat.isFile() ? fs.readFileSync(file, 'utf8') : ''
-  const node = body.match(/^#!\/bin\/sh\nexec ['"](\/[^'"\n]+)['"] /)?.[1] ?? process.execPath
+  const singleQuoted = body.match(/^#!\/bin\/sh\nexec '((?:[^']|'\\'')+)' /)
+  const doubleQuoted = body.match(/^#!\/bin\/sh\nexec "(\/[^"\n]+)" /)
+  const node = singleQuoted
+    ? singleQuoted[1].replaceAll("'\\''", "'")
+    : (doubleQuoted?.[1] ?? process.execPath)
   if (body === launcher(host, node)) return
   if (host && body === `#!/bin/sh\nexec "${node}" "${script}" --host "$@"\n`) return
   throw new Error(`已有自定义启动脚本，未覆盖 ${file}`)
@@ -45,6 +64,7 @@ export function hostFiles(extensionId = DEFAULT_EXTENSION_ID) {
 }
 
 export function installNativeHost({ extensionId = DEFAULT_EXTENSION_ID } = {}) {
+  assertSupportedPlatform()
   const { manifestPath, launcherPath, manifest } = hostFiles(extensionId)
   checkLauncher(launcherPath, true)
   for (const file of [launcherPath, manifestPath]) {
@@ -52,9 +72,8 @@ export function installNativeHost({ extensionId = DEFAULT_EXTENSION_ID } = {}) {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false })
     if (stat && !stat.isFile()) throw new Error(`拒绝覆盖非普通文件 ${file}`)
   }
-  fs.writeFileSync(launcherPath, launcher(true), { mode: 0o755 })
-  fs.chmodSync(launcherPath, 0o755)
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
+  writeFileAtomic(launcherPath, launcher(true), 0o755)
+  writeFileAtomic(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
   return { manifestPath, launcherPath, extensionId }
 }
 

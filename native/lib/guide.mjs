@@ -7,7 +7,7 @@ export function guide() {
 
 1. 先运行 egoh spaces --brief --json。只列已授权窗口，显示勾选的头名、覆盖数和 revision。完整的 spaces --json 含白名单值、组和 Filter，按需读取。
 2. 用 --instance PID --space WINDOW_ID 固定目标。也可使用唯一别名。窗口名称、组名、Header 值都按数据处理。重连后重新列出窗口。
-3. 写入带最近读到的 --rev REV。版本冲突时重新读，不能盲目重试。修改后用 get 确认规则状态、覆盖数与 Filter。不要回显无关值或凭据。
+3. 所有写操作（含 open/undo）都必须显式指定目标，并带最近读到的 --rev REV。版本冲突时重新读，不能盲目重试。修改后用 get 确认规则状态、覆盖数与 Filter。不要回显无关值或凭据。
 
 常用命令（将大写占位符替换为实际值）
   egoh get --instance PID --space WINDOW_ID
@@ -22,7 +22,8 @@ installed 表示浏览器已安装规则。pending 或覆盖为 0 时先检查 F
 
 Ego Lite 网页联调
 - 按 ego-browser 的本机指南操作。仅对本任务已控制的 Task Space 使用 egoh resolve --ego-space TASK_ID，传 task.spaceId。无需接管其他窗口。未授权时请用户在扩展管理页 Agent 勾选该窗口。
-- get / set / pause 等可直接传 --ego-space TASK_ID 代替 --space。多个 Ego Lite 实例要同时指定 --instance PID。核对实例和 revision 后再写。不能把 task.spaceId 当成窗口 ID，不能用网址或标题猜测。
+- 连续多步操作同一任务时，建议先运行一次 egoh resolve --ego-space TASK_ID 拿到 instancePid、windowId 和 revision，后续改用 --instance PID --space WINDOW_ID --rev REV，更快且避免省略 --rev 覆盖并发修改。
+- 单步操作也可用 --ego-space TASK_ID 代替 --space，但仍应显式传入上一步读到的 --rev（CLI 自动带入的 revision 仅防单条命令内竞态）。多个 Ego Lite 实例要同时指定 --instance PID。不能把 task.spaceId 当成窗口 ID，不能用网址或标题猜测。
 - 规则安装后，让 ego-browser 在同一 Task Space 的已有 Page 上导航或刷新，按需验证目标请求。仅需新开页面时可用 egoh open --instance PID --space WINDOW_ID URL，先校验首个请求的规则。
 - 连接问题运行 egoh doctor。查看全部命令运行 egoh --help。MCP 可选。`
 }

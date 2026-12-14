@@ -213,8 +213,8 @@ test('preserves explicit CLI selectors and only sends a valid batch', async (t) 
   const { tmp, cli } = fixture(t)
   const commands = await fakeInstance(t, tmp, 100, 'Chrome', [space])
   await cli('use', '--space', '资金', '--instance', '100', '测试组', '--rev', '8')
-  await cli('open', '--url', 'https://example.test/', '--active', '--space', '42')
-  await cli('undo', '--ref', 'abc', '--space', '资金')
+  await cli('open', '--url', 'https://example.test/', '--active', '--space', '42', '--rev', '8')
+  await cli('undo', '--ref', 'abc', '--space', '资金', '--rev', '8')
   await assert.rejects(cli('set', 'x-tt-env=first', 'typo', '--space', '42'))
   await assert.rejects(cli('set', 'x-tt-env=first', '--domain', ''))
   await assert.rejects(cli('undo', '--ref', ''))
@@ -222,8 +222,78 @@ test('preserves explicit CLI selectors and only sends a valid batch', async (t) 
     commands.map((c) => c.params),
     [
       { space: 42, preset: '测试组', expectedRev: 8 },
-      { space: 42, url: 'https://example.test/', active: true },
-      { space: 42, undoId: 'abc' },
+      { space: 42, url: 'https://example.test/', active: true, expectedRev: 8 },
+      { space: 42, undoId: 'abc', expectedRev: 8 },
     ]
   )
+})
+
+test('blocks write commands without explicit space, isolates hung instances, and surfaces AGENT_DISABLED', async (t) => {
+  const { tmp, dir, cli } = fixture(t)
+  fakeEgo(dir)
+  const chrome = await fakeInstance(t, tmp, 100, 'Chrome', [space])
+
+  // Write commands must never silently target the sole authorized Chrome window when --space is omitted
+  await assert.rejects(cli('set', 'x-tt-env=oops'), /MISSING_SPACE/)
+  await assert.rejects(cli('pause'), /MISSING_SPACE/)
+  assert.deepEqual(chrome, [])
+
+  // Hung unrelated Chrome socket must not break an explicit --instance call to healthy Ego Lite
+  const hung = net.createServer(() => {
+    // intentionally never reply
+  })
+  await new Promise((resolve) => hung.listen(path.join(tmp, 'h-999-abcd.sock'), resolve))
+  t.after(() => hung.close())
+  const ego = await fakeInstance(t, tmp, 200, 'Ego Lite', [space])
+  await cli('set', '--instance', '200', '--space', '42', '--rev', '8', 'x-tt-env=ppe_ok')
+  assert.equal(ego.length, 1)
+  assert.deepEqual(ego[0].params.headers, [{ name: 'x-tt-env', value: 'ppe_ok' }])
+})
+
+test('handles corrupted manifest JSON, custom extension ID, single-quoted node path, AGENT_DISABLED, and oversized apply-file', async (t) => {
+  const { tmp, home, dir, cli } = fixture(t)
+  fakeEgo(dir)
+
+  // 1. Corrupted manifest JSON gives a clean refuse message instead of raw SyntaxError
+  const { manifestPath } = await cli('install-host')
+  fs.writeFileSync(manifestPath, '{corrupted json')
+  await assert.rejects(cli('setup'), /未覆盖/)
+  fs.unlinkSync(manifestPath)
+
+  // 2. Single-quoted node path with apostrophe is recognized by checkLauncher during setup
+  const { checkLauncher, launcher } = await import('../native/install-host.mjs')
+  const quotedLauncher = path.join(tmp, 'quoted.sh')
+  fs.writeFileSync(quotedLauncher, launcher(true, "/Users/O'Brien/node"), { mode: 0o755 })
+  assert.doesNotThrow(() => checkLauncher(quotedLauncher, true))
+
+  // 3. Custom extension-id works end-to-end with setup & doctor
+  const customId = 'abcdefghijklmnopabcdefghijklmnop'
+  const setupReport = await cli('setup', '--extension-id', customId)
+  assert.equal(setupReport.installed, true)
+  const customDoctor = await cli('doctor', '--extension-id', customId).catch((e) => JSON.parse(e.stdout))
+  assert.equal(customDoctor.installed, true)
+
+  // 4. Oversized apply-file is rejected locally before touching the bridge
+  const bigFile = path.join(tmp, 'big.json')
+  fs.writeFileSync(bigFile, 'x'.repeat(600 * 1024))
+  await assert.rejects(cli('apply-file', '--space', '42', bigFile), /PAYLOAD_TOO_LARGE/)
+
+  // 5. AGENT_DISABLED & legacy detection (even with 0 authorized spaces) are clearly reported
+  const disabledServer = net.createServer((socket) =>
+    attachJsonLineReader(socket, (msg) => {
+      if (msg.type === 'meta')
+        writeJsonLine(socket, { ok: true, data: { pid: 300, browserName: 'Ego Lite', strictWindowId: false } })
+      else if (msg.cmd === 'spaces.list')
+        writeJsonLine(socket, { ok: false, code: 'AGENT_DISABLED', error: 'Agent 访问已关闭' })
+      socket.end()
+    })
+  )
+  await new Promise((resolve) => disabledServer.listen(path.join(tmp, '300.sock'), resolve))
+  t.after(() => disabledServer.close())
+
+  const doc = await cli('doctor', '--extension-id', customId).catch((e) => JSON.parse(e.stdout))
+  assert.equal(doc.bridgeError, 'AGENT_DISABLED')
+  assert.equal(doc.instances[0].disabled, true)
+  assert.equal(doc.instances[0].legacy, true)
+  await assert.rejects(cli('resolve', '--ego-space', '89'), /AGENT_DISABLED/)
 })

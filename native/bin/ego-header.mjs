@@ -3,10 +3,10 @@ import fs from 'node:fs'
 import { parseArgs } from 'node:util'
 import { doctor, printDoctor, setup } from '../lib/setup.mjs'
 import { guide, version } from '../lib/guide.mjs'
-import { resolveEgoSpace } from '../lib/ego-space.mjs'
+import { RESOLVED_HOST, resolveEgoSpace } from '../lib/ego-space.mjs'
 import { installNativeHost } from '../install-host.mjs'
 import { briefSpaces, sendBridgeCommand as sendCommand } from '../lib/client.mjs'
-import { startNativeHost, mcpConfig } from '../lib/host.mjs'
+import { MAX_NATIVE_MESSAGE_BYTES, startNativeHost, mcpConfig } from '../lib/host.mjs'
 import { startMcpServer } from '../lib/mcp.mjs'
 
 const args = process.argv.slice(2)
@@ -30,7 +30,7 @@ if (args[0] === '--host') {
 function printHelp() {
   console.log(`EgoHeader CLI v${version} · ego-header / egoh
 
-Usage (可用 --instance <PID> 指定实例，set/unset/use/pause/resume 可用 --rev <版本号> 防止覆盖):
+Usage (可用 --instance <PID> 指定实例，写操作必须指定 --space 或 --ego-space，并可用 --rev <版本号> 防止并发覆盖):
   egoh setup                                             安装 CLI、Skill、Native Host 并检查连接
   egoh doctor [--json]                                   检查安装、连接和授权数量
   egoh skill                                             输出当前版本的 Agent 指南
@@ -68,8 +68,8 @@ async function runCli([cmd, ...args]) {
   const target = { ...instance, space: string, 'ego-space': string }
   const change = { ...target, rev: string }
   const options = {
-    setup: {},
-    doctor: {},
+    setup: { 'extension-id': string },
+    doctor: { 'extension-id': string },
     skill: {},
     'mcp-config': {},
     'install-host': { 'extension-id': string },
@@ -83,8 +83,8 @@ async function runCli([cmd, ...args]) {
     set: { ...change, domain: { ...string, multiple: true } },
     unset: change,
     'apply-file': change,
-    open: { ...target, url: string, active: boolean },
-    undo: { ...target, ref: string },
+    open: { ...change, url: string, active: boolean },
+    undo: { ...change, ref: string },
   }
   if (!Object.hasOwn(options, cmd)) throw new Error(`未知子命令 ${cmd}，运行 egoh --help 查看帮助`)
   const {
@@ -108,8 +108,9 @@ async function runCli([cmd, ...args]) {
   if (cmd === 'install-host') return print({ ok: true, ...installNativeHost({ extensionId: v['extension-id'] }) })
   if (cmd === 'mcp-config') return print(mcpConfig())
   if (cmd === 'setup' || cmd === 'doctor') {
-    if (cmd === 'setup') setup()
-    const report = await doctor()
+    const extOpts = v['extension-id'] !== undefined ? { extensionId: v['extension-id'] } : undefined
+    if (cmd === 'setup') setup(extOpts)
+    const report = await doctor(extOpts)
     if (v.json) print(report)
     else printDoctor(report)
     if (!report.installed || (cmd === 'doctor' && !report.ready)) process.exitCode = 1
@@ -128,7 +129,8 @@ async function runCli([cmd, ...args]) {
   const instancePid = resolved?.instancePid ?? pid
   const space = resolved?.windowId ?? v.space
   const expectedRev = rev ?? resolved?.revision
-  const send = (command, params = {}) => sendCommand(command, params, { instancePid })
+  const resolvedHost = resolved?.[RESOLVED_HOST]
+  const send = (command, params = {}) => sendCommand(command, params, { instancePid, host: resolvedHost })
   const one = (flag) => {
     const values = flag === undefined ? items : [flag, ...items]
     if (values.length !== 1 || !values[0].trim()) throw new Error(`${cmd} 需要一个参数`)
@@ -173,12 +175,21 @@ async function runCli([cmd, ...args]) {
       if (!items.length) throw new Error('请提供要移除的 Header 名称')
       return print(await send('headers.unset', { space, headers: items.map((name) => ({ name })), expectedRev }))
     }
-    case 'apply-file':
-      return print(await send('headers.applyFile', { space, content: fs.readFileSync(one(), 'utf8'), expectedRev }))
+    case 'apply-file': {
+      const filePath = one()
+      const stat = fs.statSync(filePath)
+      if (stat.size > MAX_NATIVE_MESSAGE_BYTES) {
+        throw Object.assign(
+          new Error(`配置文件超过 ${Math.floor(MAX_NATIVE_MESSAGE_BYTES / 1024)} KiB 上限，已拒绝发送`),
+          { code: 'PAYLOAD_TOO_LARGE' }
+        )
+      }
+      return print(await send('headers.applyFile', { space, content: fs.readFileSync(filePath, 'utf8'), expectedRev }))
+    }
     case 'open':
-      return print(await send('open', { space, url: one(v.url), active: v.active === true }))
+      return print(await send('open', { space, url: one(v.url), active: v.active === true, expectedRev }))
     case 'undo':
-      return print(await send('undo', { space, undoId: v.ref }))
+      return print(await send('undo', { space, undoId: v.ref, expectedRev }))
     case 'site':
       return print(await send('site.summary', { space }))
   }

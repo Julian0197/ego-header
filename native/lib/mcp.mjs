@@ -28,11 +28,11 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        space: { type: 'string', description: 'Space 别名或 windowId' },
+        space: { type: 'string', description: '目标 Space 别名或 windowId（写入时必填）' },
         preset: { type: 'string', description: '组名、短名、ID、默认组，或 "off" 解除绑定' },
-        expectedRev: { type: 'number', description: '可选：乐观锁版本号，防止并发覆盖' },
+        expectedRev: { type: 'integer', minimum: 0, description: '可选：乐观锁版本号，防止并发覆盖' },
       },
-      required: ['preset'],
+      required: ['space', 'preset'],
     },
   },
   {
@@ -41,11 +41,11 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        space: { type: 'string', description: 'Space 别名或 windowId' },
+        space: { type: 'string', description: '目标 Space 别名或 windowId（写入时必填）' },
         paused: { type: 'boolean', description: 'true 暂停，false 恢复' },
         expectedRev: { type: 'integer', minimum: 0 },
       },
-      required: ['paused'],
+      required: ['space', 'paused'],
     },
   },
   {
@@ -55,7 +55,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        space: { type: 'string', description: 'Space 别名或 windowId' },
+        space: { type: 'string', description: '目标 Space 别名或 windowId（写入时必填）' },
         headers: {
           type: 'array',
           items: {
@@ -72,9 +72,9 @@ const TOOLS = [
           items: { type: 'string' },
           description: '可选：更新该 Space 的生效域名列表',
         },
-        expectedRev: { type: 'number' },
+        expectedRev: { type: 'integer', minimum: 0 },
       },
-      required: ['headers'],
+      required: ['space', 'headers'],
     },
   },
   {
@@ -83,11 +83,11 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        space: { type: 'string' },
+        space: { type: 'string', description: '目标 Space 别名或 windowId（写入时必填）' },
         names: { type: 'array', items: { type: 'string' } },
-        expectedRev: { type: 'number' },
+        expectedRev: { type: 'integer', minimum: 0 },
       },
-      required: ['names'],
+      required: ['space', 'names'],
     },
   },
   {
@@ -97,11 +97,12 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        space: { type: 'string' },
+        space: { type: 'string', description: '目标 Space 别名或 windowId（必填）' },
         url: { type: 'string', description: '要打开的 HTTP(S) URL' },
         active: { type: 'boolean', description: '是否切到前台，默认 false' },
+        expectedRev: { type: 'integer', minimum: 0, description: '可选：校验当前配置版本后再导航' },
       },
-      required: ['url'],
+      required: ['space', 'url'],
     },
   },
   {
@@ -110,9 +111,11 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        space: { type: 'string' },
+        space: { type: 'string', description: '目标 Space 别名或 windowId（必填）' },
         undoId: { type: 'string' },
+        expectedRev: { type: 'integer', minimum: 0, description: '可选：校验当前配置版本后再撤销' },
       },
+      required: ['space'],
     },
   },
   {
@@ -145,6 +148,22 @@ function replyError(stdout, id, code, message) {
   stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })}\n`)
 }
 
+function validateOptionalInt(value, name, min = 1) {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min) {
+    throw Object.assign(new Error(`${name} 需要是至少为 ${min} 的整数`), { code: 'INVALID_ARGUMENT' })
+  }
+  return value
+}
+
+function validateOptionalSpace(value) {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || !value.trim()) {
+    throw Object.assign(new Error('space 必须是非空字符串'), { code: 'INVALID_ARGUMENT' })
+  }
+  return value
+}
+
 export async function handleMcpRequest(req, options = {}) {
   if (req.method === 'initialize') {
     return {
@@ -159,7 +178,10 @@ export async function handleMcpRequest(req, options = {}) {
   if (req.method === 'tools/call') {
     const name = req.params?.name
     const args = req.params?.arguments || {}
-    const callOpts = { actor: 'mcp', hostsDir: options.hostsDir, instancePid: args.instancePid }
+    const instancePid = validateOptionalInt(args.instancePid, 'instancePid', 1)
+    const space = validateOptionalSpace(args.space)
+    const expectedRev = validateOptionalInt(args.expectedRev, 'expectedRev', 0)
+    const callOpts = { actor: 'mcp', hostsDir: options.hostsDir, instancePid }
 
     let data
     switch (name) {
@@ -168,26 +190,18 @@ export async function handleMcpRequest(req, options = {}) {
         if (args.brief === true) data = briefSpaces(data)
         break
       case 'ego_header_get':
-        data = await sendBridgeCommand('headers.get', { space: args.space }, callOpts)
+        data = await sendBridgeCommand('headers.get', { space }, callOpts)
         break
       case 'ego_header_use':
-        data = await sendBridgeCommand(
-          'headers.use',
-          { space: args.space, preset: args.preset, expectedRev: args.expectedRev },
-          callOpts
-        )
+        data = await sendBridgeCommand('headers.use', { space, preset: args.preset, expectedRev }, callOpts)
         break
       case 'ego_header_pause':
-        data = await sendBridgeCommand(
-          'headers.pause',
-          { space: args.space, paused: args.paused, expectedRev: args.expectedRev },
-          callOpts
-        )
+        data = await sendBridgeCommand('headers.pause', { space, paused: args.paused, expectedRev }, callOpts)
         break
       case 'ego_header_set':
         data = await sendBridgeCommand(
           'headers.set',
-          { space: args.space, headers: args.headers, domains: args.domains, expectedRev: args.expectedRev },
+          { space, headers: args.headers, domains: args.domains, expectedRev },
           callOpts
         )
         break
@@ -195,21 +209,25 @@ export async function handleMcpRequest(req, options = {}) {
         data = await sendBridgeCommand(
           'headers.unset',
           {
-            space: args.space,
+            space,
             headers: (args.names || []).map((n) => ({ name: n })),
-            expectedRev: args.expectedRev,
+            expectedRev,
           },
           callOpts
         )
         break
       case 'ego_header_open':
-        data = await sendBridgeCommand('open', { space: args.space, url: args.url, active: args.active }, callOpts)
+        data = await sendBridgeCommand(
+          'open',
+          { space, url: args.url, active: args.active, expectedRev },
+          callOpts
+        )
         break
       case 'ego_header_undo':
-        data = await sendBridgeCommand('undo', { space: args.space, undoId: args.undoId }, callOpts)
+        data = await sendBridgeCommand('undo', { space, undoId: args.undoId, expectedRev }, callOpts)
         break
       case 'ego_header_site_summary':
-        data = await sendBridgeCommand('site.summary', { space: args.space, tabId: args.tabId }, callOpts)
+        data = await sendBridgeCommand('site.summary', { space, tabId: args.tabId }, callOpts)
         break
       default:
         throw new Error(`Unknown tool: ${name}`)

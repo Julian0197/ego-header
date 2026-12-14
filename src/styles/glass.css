@@ -1,0 +1,222 @@
+@import "tailwindcss";
+
+:root {
+  --ego-font: "ComicShannsMono Nerd Font", "Hannotate SC", "PingFang SC", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ego-bg: linear-gradient(155deg, #eef6ff 0%, #f5f9ff 48%, #edf4ff 100%);
+  --ego-surface: rgba(255, 255, 255, 0.78);
+  --ego-surface-strong: rgba(255, 255, 255, 0.92);
+  --ego-surface-muted: rgba(241, 246, 253, 0.76);
+  --ego-border: rgba(15, 23, 42, 0.09);
+  --ego-border-bright: rgba(255, 255, 255, 0.85);
+  --ego-ink: #0f172a;
+  --ego-ink-soft: #475569;
+  --ego-ink-faint: #64748b;
+  --ego-accent: #0284c7;
+  --ego-accent-soft: rgba(2, 132, 199, 0.12);
+  --ego-shadow: 0 8px 24px -10px rgba(15, 23, 42, 0.12), 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--ego-font);
+  color: var(--ego-ink);
+  background: var(--ego-bg);
+  -webkit-font-smoothing: antialiased;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.ego-popup-body {
+  width: 392px;
+  min-height: 460px;
+  max-height: 580px;
+  overflow: hidden;
+}
+
+.ego-dashboard-body {
+  min-height: 100vh;
+}
+
+.glass-panel {
+  background: var(--ego-surface);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  border: 1px solid var(--ego-border);
+  box-shadow: inset 0 1px 0 var(--ego-border-bright), var(--ego-shadow);
+  border-radius: 16px;
+}
+
+.glass-card {
+  background: var(--ego-surface-strong);
+  border: 1px solid var(--ego-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 2px 8px -4px rgba(15, 23, 42, 0.08);
+  border-radius: 14px;
+}
+
+.glass-pill {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  border-radius: 999px;
+  transition: all 140ms ease;
+}
+
+.glass-pill:hover {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(2, 132, 199, 0.3);
+}
+
+.glass-pill-active {
+  background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
+  color: #ffffff;
+  border: 1px solid rgba(2, 132, 199, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 12px -4px rgba(2, 132, 199, 0.5);
+}
+
+.glass-segment {
+  background: rgba(15, 23, 42, 0.06);
+  border-radius: 999px;
+  padding: 3px;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.glass-segment-btn {
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--ego-ink-soft);
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  transition: all 140ms ease;
+  font-family: inherit;
+}
+
+.glass-segment-btn[data-active="true"] {
+  background: #ffffff;
+  color: var(--ego-ink);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+
+.ego-input {
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--ego-ink);
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 9px;
+  padding: 5px 8px;
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.ego-input:focus {
+  border-color: rgba(2, 132, 199, 0.55);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+  background: #ffffff;
+}
+
+.ego-btn {
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 10px;
+  padding: 5px 10px;
+  font-size: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.11);
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--ego-ink);
+  cursor: pointer;
+  transition: all 130ms ease;
+}
+
+.ego-btn:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: rgba(2, 132, 199, 0.35);
+}
+
+.ego-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.ego-btn-primary {
+  background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
+  color: #ffffff;
+  border-color: rgba(2, 132, 199, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 4px 12px -4px rgba(2, 132, 199, 0.45);
+}
+
+.ego-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+  border-color: rgba(2, 132, 199, 0.7);
+}
+
+.ego-btn-danger {
+  color: #be123c;
+  border-color: rgba(225, 29, 72, 0.22);
+  background: rgba(255, 241, 242, 0.8);
+}
+
+.ego-btn-danger:hover:not(:disabled) {
+  background: #ffe4e6;
+  border-color: rgba(225, 29, 72, 0.4);
+}
+
+/* Crisp flat checkbox (never looks like a 3D raised metal button) */
+.ego-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1.5px solid rgba(71, 85, 105, 0.4);
+  background: #ffffff;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 120ms ease;
+}
+
+.ego-checkbox:hover {
+  border-color: #0284c7;
+}
+
+.ego-checkbox:checked {
+  background: #0284c7;
+  border-color: #0284c7;
+}
+
+.ego-checkbox:checked::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border-left: 1.8px solid #ffffff;
+  border-bottom: 1.8px solid #ffffff;
+  transform: rotate(-45deg) translate(1px, -1px);
+}
+
+.ego-scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.3) transparent;
+}
+
+.ego-scroll-x {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ego-scroll-x::-webkit-scrollbar {
+  display: none;
+}

@@ -1,0 +1,189 @@
+export type HeaderOperation = 'set' | 'remove'
+
+export interface HeaderRow {
+  id: string
+  enabled: boolean
+  name: string
+  value: string
+  operation: HeaderOperation
+}
+
+export interface DomainFilter {
+  mode: 'domains' | 'all'
+  /** Domain names (e.g. "bytedance.net", "api.example.test") or explicit URL prefixes (e.g. "https://api.example.test/v1") */
+  domains: string[]
+}
+
+export interface Preset {
+  id: string
+  name: string
+  shortName: string
+  color: string
+  headers: HeaderRow[]
+  filter: DomainFilter
+  updatedAt: number
+}
+
+export interface SpaceBinding {
+  windowId: number
+  alias: string
+  presetId: string | null
+  shortName: string
+  color: string
+  paused: boolean
+  headers: HeaderRow[]
+  filter: DomainFilter
+  revision: number
+  updatedAt: number
+  updatedBy: 'user' | 'agent'
+}
+
+export interface UndoRecord {
+  id: string
+  windowId: number
+  actor: 'user' | 'agent'
+  summary: string
+  prevBinding: SpaceBinding | null
+  prevRevision: number
+  createdAt: number
+}
+
+export interface AgentPolicy {
+  enabled: boolean
+  allowedWindowIds: number[]
+  allowedHeaders: string[]
+  allowedDomains: string[]
+}
+
+export interface AuditEntry {
+  id: string
+  ts: number
+  actor: 'user' | 'cli' | 'mcp'
+  action: string
+  windowId?: number
+  spaceAlias?: string
+  summary: string
+  ok: boolean
+  undoId?: string
+  error?: string
+}
+
+export interface TabBrief {
+  id: number
+  windowId: number
+  active: boolean
+  title: string
+  url: string
+  origin: string | null
+}
+
+export interface SpaceSummary {
+  windowId: number
+  focused: boolean
+  tabCount: number
+  activeTabId: number | null
+  activeTabTitle: string
+  activeTabUrl: string
+  activeTabOrigin: string | null
+  tabs: TabBrief[]
+  binding: SpaceBinding | null
+  ruleInstalled: boolean
+  coveredTabCount: number
+  agentAllowed: boolean
+  lastError?: string | null
+}
+
+export interface BridgeStatus {
+  enabled: boolean
+  connected: boolean
+  lastConnectedAt: number | null
+  lastError: string | null
+  extensionId: string
+  hostName: string
+}
+
+export interface ExtensionSnapshot {
+  extensionId: string
+  currentWindowId: number | null
+  currentTabId: number | null
+  spaces: SpaceSummary[]
+  presets: Preset[]
+  agentPolicy: AgentPolicy
+  auditLog: AuditEntry[]
+  bridgeStatus: BridgeStatus
+  lastUndoByWindow: Record<number, UndoRecord | null>
+  syncError: string | null
+}
+
+export interface CookieItem {
+  key: string
+  name: string
+  value: string
+  domain: string
+  hostOnly: boolean
+  path: string
+  secure: boolean
+  httpOnly: boolean
+  sameSite: string
+  session: boolean
+  expirationDate?: number
+  storeId: string
+  partitionTopLevelSite?: string
+  sensitive: boolean
+}
+
+export interface StorageEntry {
+  key: string
+  value: string
+  size: number
+  sensitive: boolean
+}
+
+export interface SiteDataSnapshot {
+  tabId: number
+  windowId: number
+  origin: string | null
+  url: string
+  documentId?: string
+  cookies: CookieItem[]
+  localStorage: StorageEntry[]
+  sessionStorage: StorageEntry[]
+  error?: string
+}
+
+export interface SiteDiffItem {
+  key: string
+  status: 'only_left' | 'only_right' | 'different'
+  leftValue?: string
+  rightValue?: string
+  sensitive: boolean
+}
+
+export interface SiteDiffResult {
+  kind: 'cookies' | 'local' | 'session'
+  leftLabel: string
+  rightLabel: string
+  sharedStorageLikely: boolean
+  items: SiteDiffItem[]
+}
+
+export type RuntimeRequest =
+  | { type: 'GET_SNAPSHOT'; windowId?: number; tabId?: number }
+  | { type: 'APPLY_PRESET'; windowId: number; presetId: string | null }
+  | { type: 'UPDATE_BINDING'; windowId: number; patch: Partial<Pick<SpaceBinding, 'alias' | 'paused' | 'headers' | 'filter' | 'color' | 'shortName' | 'presetId'>> }
+  | { type: 'UNBIND_SPACE'; windowId: number }
+  | { type: 'UNDO_SPACE'; windowId: number; undoId?: string }
+  | { type: 'SAVE_PRESET'; preset: Omit<Preset, 'id' | 'updatedAt'> & { id?: string } }
+  | { type: 'DELETE_PRESET'; presetId: string }
+  | { type: 'IMPORT_PRESETS'; presets: Preset[] }
+  | { type: 'CONTROLLED_OPEN'; windowId: number; url: string; active?: boolean }
+  | { type: 'RELOAD_ACTIVE_TAB'; windowId: number }
+  | { type: 'SNIFF_PAGE_DOMAINS'; tabId: number }
+  | { type: 'UPDATE_AGENT_POLICY'; patch: Partial<AgentPolicy> }
+  | { type: 'RECONNECT_BRIDGE' }
+  | { type: 'GET_SITE_DATA'; tabId: number }
+  | { type: 'SET_COOKIE'; tabId: number; cookie: { name: string; value: string; domain?: string; path?: string; secure?: boolean; httpOnly?: boolean; sameSite?: chrome.cookies.SameSiteStatus; expirationDate?: number; hostOnly?: boolean; partitionTopLevelSite?: string } }
+  | { type: 'DELETE_COOKIE'; tabId: number; cookie: { name: string; domain: string; path: string; secure: boolean; storeId: string; partitionTopLevelSite?: string } }
+  | { type: 'SET_WEB_STORAGE'; tabId: number; area: 'local' | 'session'; key: string; value: string; expectedOrigin?: string }
+  | { type: 'DELETE_WEB_STORAGE'; tabId: number; area: 'local' | 'session'; key: string; expectedOrigin?: string }
+  | { type: 'DIFF_SITE_DATA'; leftTabId: number; rightTabId: number; kind: 'cookies' | 'local' | 'session' }

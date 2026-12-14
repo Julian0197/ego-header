@@ -53,6 +53,7 @@ export function PopupApp() {
     if (space) params.set('windowId', String(space.windowId))
     if (space?.activeTabId) params.set('tabId', String(space.activeTabId))
     if (tab === 'site') params.set('view', 'site')
+    else if (!action) params.set('view', 'overview')
     if (action) params.set('action', action)
     await chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html?${params.toString()}`) })
   }
@@ -99,6 +100,7 @@ export function PopupApp() {
     )
   }
 
+  const term = snapshot.windowTerm ?? 'Space'
   const groups = snapshot.presets.filter(isUserGroup)
   const group = currentGroup(binding, groups)
   const status = headerStatus(space)
@@ -119,6 +121,7 @@ export function PopupApp() {
               space={space}
               spaces={snapshot.spaces}
               currentId={hostContext.windowId}
+              term={term}
               onSaved={setSnapshot}
               onError={(msg) => setToast({ msg, tone: 'error' })}
               onSelect={async (id) => {
@@ -138,7 +141,7 @@ export function PopupApp() {
             type="button"
             onClick={() => void openDashboard()}
             className="ego-btn !px-2 !py-1"
-            title="打开完整管理页（Header 组 / 站点数据 / Agent）"
+            title={`打开 ${term} 总览和管理页`}
           >
             <ArrowUpRight className="h-3.5 w-3.5" />
           </button>
@@ -212,7 +215,7 @@ export function PopupApp() {
             <div className="text-caption text-amber-800">
               {binding.responseHeaders?.some((h) => h.enabled)
                 ? '响应头和 CSP 需要先在 Filter 指定域名。'
-                : '勾选后用于整个 Space。如需限制网站，请先设置 Filter。'}
+                : `勾选后用于整个 ${term}。如需限制网站，请先设置 Filter。`}
             </div>
           )}
           <div className="ego-scroll popup-rules flex min-h-0 flex-1 flex-col gap-2.5 pr-0.5">
@@ -226,6 +229,7 @@ export function PopupApp() {
               onImport={() => void openDashboard('import')}
               saveLabel={group ? '保存修改' : '保存为组'}
               onSavePreset={binding ? () => setSavingPreset((v) => !v) : undefined}
+              term={term}
             />
             {savingPreset && binding && (
               <SavePresetForm
@@ -233,6 +237,7 @@ export function PopupApp() {
                 binding={binding}
                 editor={editor}
                 preset={group}
+                term={term}
                 onSaved={(next, msg) => {
                   setSnapshot(next)
                   setSavingPreset(false)
@@ -261,7 +266,7 @@ export function PopupApp() {
         </>
       ) : (
         <div className="ego-scroll min-h-0 flex-1">
-          <SiteDataPanel compact space={space} allSpaces={snapshot.spaces} initialTabId={space?.activeTabId ?? null} />
+          <SiteDataPanel compact space={space} allSpaces={snapshot.spaces} initialTabId={space?.activeTabId ?? null} term={term} />
         </div>
       )}
     </div>

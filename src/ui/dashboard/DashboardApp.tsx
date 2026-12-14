@@ -4,11 +4,23 @@ import { currentGroup, isUserGroup, spaceLabel } from '../../shared/groups'
 import { headerActions, headerStatus } from '../headerGroups'
 import { HeaderToggle, GroupPicker } from '../components/HeaderControls'
 import { Dropdown } from '../components/Dropdown'
-import { Bot, Download, ExternalLink, Layers, Plug, RefreshCw, RotateCcw, Save, Trash2, Upload } from 'lucide-react'
+import {
+  Bot,
+  ChevronDown,
+  Download,
+  ExternalLink,
+  Layers,
+  LayoutGrid,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Trash2,
+  Upload,
+} from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { exportPresetsPayload, type ExportFormat } from '../../shared/import-export'
 import type { ExtensionSnapshot, Preset } from '../../shared/types'
-import { AgentPanel } from '../components/AgentPanel'
+import { HeaderNames, SpaceOverview } from './SpaceOverview'
 import { HeaderEditor, type HeaderEditorHandle } from '../components/HeaderEditor'
 import { StatusPill, ToastBanner } from '../components/Primitives'
 import { SiteDataPanel } from '../components/SiteDataPanel'
@@ -16,17 +28,24 @@ import { sendRuntimeMessage, useEgoHeader } from '../hooks/useEgoHeader'
 import { SavePresetForm } from '../components/SavePresetForm'
 import { ImportDialog } from './ImportDialog'
 
-type MainTab = 'headers' | 'site' | 'agent'
+type MainTab = 'headers' | 'site' | 'overview'
 
 export function DashboardApp() {
   const initialParams = useMemo(() => new URLSearchParams(window.location.search), [])
   const initialWindowId = initialParams.get('windowId') ? Number(initialParams.get('windowId')) : undefined
   const initialTabId = initialParams.get('tabId') ? Number(initialParams.get('tabId')) : null
-  const initialView = (initialParams.get('view') as MainTab) || 'headers'
+  const view = initialParams.get('view')
+  const initialView =
+    view === 'site' || view === 'headers'
+      ? view
+      : !view && (initialWindowId || initialParams.has('action'))
+        ? 'headers'
+        : 'overview'
 
   const { snapshot, setSnapshot, loading, error } = useEgoHeader({ windowId: initialWindowId })
   const [selectedWindowId, setSelectedWindowId] = useState<number | null>(initialWindowId ?? null)
   const [mainTab, setMainTab] = useState<MainTab>(initialView)
+  const overview = mainTab === 'overview'
   const [openUrl, setOpenUrl] = useState('')
   const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'error' | 'warn' } | null>(null)
 
@@ -68,6 +87,14 @@ export function DashboardApp() {
     if ((await editor.current?.flush()) === false) return
     setSavingPreset(false)
     setMainTab(tab)
+  }
+  const selectSpace = async (id: number) => {
+    if ((await editor.current?.flush()) === false) return
+    setSelectedWindowId(id)
+    setOpenUrl('')
+    setSavingPreset(false)
+    setToast(null)
+    if (overview) setMainTab('headers')
   }
   const groups = snapshot?.presets.filter(isUserGroup) ?? []
   const { enabled, toggle, patchBinding, switchGroup, createGroup } = headerActions(
@@ -140,17 +167,26 @@ export function DashboardApp() {
   }
 
   const group = currentGroup(binding, groups)
+  const term = snapshot.windowTerm ?? 'Space'
   const status = headerStatus(selectedSpace)
 
+  const toggleWindowTerm = async () => {
+    const nextTerm = term === 'Space' ? '窗口' : 'Space'
+    try {
+      setSnapshot(await sendRuntimeMessage<ExtensionSnapshot>({ type: 'SET_WINDOW_TERM', term: nextTerm }))
+    } catch (err) {
+      setToast({ msg: err instanceof Error ? err.message : '切换失败', tone: 'error' })
+    }
+  }
+
   return (
-    <div className="mx-auto flex min-h-screen max-w-[1220px] gap-4 p-5">
+    <div className="mx-auto flex min-h-screen max-w-[1300px] flex-col gap-3 p-2 md:flex-row md:gap-4 md:p-5">
       {/* Left Glass Sidebar: Spaces & Presets */}
-      <aside className="glass-panel flex w-[276px] shrink-0 flex-col justify-between p-3.5">
+      <aside className="glass-panel w-full min-w-0 shrink-0 p-3.5 md:w-[254px] lg:w-[276px]">
         <div className="flex flex-col gap-4">
           <div className="flex items-center justify-between px-1">
             <div>
               <div className="text-title font-bold tracking-tight text-slate-900">EgoHeader</div>
-              <div className="text-caption text-slate-500">ModHeader for Ego Lite</div>
             </div>
             <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-micro text-sky-700">
               v{chrome.runtime.getManifest().version}
@@ -159,22 +195,26 @@ export function DashboardApp() {
 
           {/* Open Spaces */}
           <div className="flex flex-col gap-1.5">
-            <div className="px-1 text-caption font-medium text-slate-500">当前 Spaces ({snapshot.spaces.length})</div>
+            <button
+              type="button"
+              aria-current={overview ? 'page' : undefined}
+              onClick={() => void switchTab('overview')}
+              className={`flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-label font-bold ${overview ? 'bg-sky-100 text-sky-800' : 'text-slate-700 hover:bg-white'}`}
+            >
+              <LayoutGrid size={15} />
+              {term === 'Space' ? '全部 Space' : '全部窗口'}
+              <span className="ml-auto text-caption">{snapshot.spaces.length}</span>
+            </button>
             {snapshot.spaces.map((s) => {
-              const active = s.windowId === selectedSpace?.windowId
-              const name = spaceLabel(s)
+              const active = !overview && s.windowId === selectedSpace?.windowId
+              const name = spaceLabel(s, false, term)
               const preset = currentGroup(s.binding, groups)
               return (
                 <button
                   key={s.windowId}
                   type="button"
-                  title={spaceLabel(s, true)}
-                  onClick={async () => {
-                    if ((await editor.current?.flush()) === false) return
-                    setSelectedWindowId(s.windowId)
-                    setOpenUrl('')
-                    setSavingPreset(false)
-                  }}
+                  title={spaceLabel(s, true, term)}
+                  onClick={() => void selectSpace(s.windowId)}
                   className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left transition-all ${
                     active ? 'border-sky-300 bg-white shadow-sm' : 'border-transparent bg-white/45 hover:bg-white/80'
                   }`}
@@ -237,7 +277,13 @@ export function DashboardApp() {
 
             <div className="ego-scroll max-h-[240px] flex flex-col gap-1">
               {groups.map((preset) => {
-                const isApplied = binding?.presetId === preset.id
+                const isApplied = !overview && binding?.presetId === preset.id
+                const label = (
+                  <>
+                    <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: preset.color }} />
+                    <span className="truncate text-label text-slate-800">{preset.name}</span>
+                  </>
+                )
                 return (
                   <div
                     key={preset.id}
@@ -245,15 +291,26 @@ export function DashboardApp() {
                       isApplied ? 'border-sky-300 bg-sky-50/90' : 'border-transparent bg-white/50 hover:bg-white/90'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => void selectGroup(preset.id)}
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left"
-                      title="在当前 Space 使用这组 Header"
-                    >
-                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: preset.color }} />
-                      <span className="truncate text-label text-slate-800">{preset.name}</span>
-                    </button>
+                    {overview ? (
+                      <details className="min-w-0 flex-1">
+                        <summary className="flex cursor-pointer items-center gap-2" title="查看组内 Header">
+                          {label}
+                          <ChevronDown className="ml-auto shrink-0 text-slate-500" size={14} />
+                        </summary>
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          <HeaderNames headers={preset.headers} responseHeaders={preset.responseHeaders} />
+                        </div>
+                      </details>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => selectGroup(preset.id)}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left"
+                        title={`在当前 ${term} 使用这组 Header`}
+                      >
+                        {label}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleDeletePreset(preset)}
@@ -267,65 +324,71 @@ export function DashboardApp() {
               })}
             </div>
           </div>
-        </div>
 
-        {/* Bottom Agent Bridge Indicator */}
-        <button
-          type="button"
-          onClick={() => void switchTab('agent')}
-          className="mt-4 flex w-full cursor-pointer items-center justify-between rounded-xl border border-slate-200/80 bg-white/75 px-2.5 py-2 text-left text-caption hover:bg-white"
-        >
-          <span className="inline-flex items-center gap-1.5 text-slate-700">
-            <Plug className="h-3.5 w-3.5 text-sky-600" />
-            Agent 桥接
-          </span>
-          <StatusPill
-            tone={!snapshot.agentPolicy.enabled ? 'idle' : snapshot.bridgeStatus.connected ? 'ok' : 'warn'}
-            text={!snapshot.agentPolicy.enabled ? '未启用' : snapshot.bridgeStatus.connected ? '在线' : '离线'}
-          />
-        </button>
+          <div className="flex items-center justify-between border-t border-slate-200/70 px-1 pt-2.5 text-caption text-slate-500">
+            <span>名称显示</span>
+            <button
+              type="button"
+              aria-label="切换 Space 或窗口称呼"
+              onClick={() => void toggleWindowTerm()}
+              className="cursor-pointer rounded-lg border border-slate-200/80 bg-white/75 px-2 py-0.5 text-caption text-slate-700 hover:bg-white"
+              title="Ego Lite 常用 Space，Chrome 常用窗口（本机自动记住）"
+            >
+              {term === 'Space' ? 'Space · 切为窗口' : '窗口 · 切为 Space'}
+            </button>
+          </div>
+        </div>
       </aside>
 
       {/* Main Content */}
       <main className="glass-panel flex min-w-0 flex-1 flex-col gap-3.5 p-4">
-        {/* Global Top Bar — strictly Space-scoped (no misleading single-domain breadcrumb!) */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 pb-3">
-          <div className="flex min-w-0 max-w-[480px] flex-1 items-center gap-2.5">
-            <span
-              className="h-3 w-3 rounded-full"
-              style={{ background: binding && enabled ? binding.color : '#94a3b8' }}
-            />
-            {selectedSpace && (
-              <WindowLabel
-                key={selectedSpace.windowId}
-                space={selectedSpace}
-                onSaved={setSnapshot}
-                onError={(msg) => setToast({ msg, tone: 'error' })}
+        {overview ? (
+          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-3">
+            <h1 className="text-title font-bold">{term === 'Space' ? 'Space 总览' : '窗口总览'}</h1>
+            <span className="text-label text-slate-600">
+              {snapshot.spaces.filter((s) => s.ruleInstalled).length} / {snapshot.spaces.length}{' '}
+              {term === 'Space' ? '个 Space 已生效' : '个窗口已生效'}
+            </span>
+          </header>
+        ) : (
+          <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 pb-3">
+            <div className="flex min-w-0 max-w-full flex-1 basis-[320px] items-center gap-2.5">
+              <span
+                className="h-3 w-3 rounded-full"
+                style={{ background: binding && enabled ? binding.color : '#94a3b8' }}
               />
-            )}
-            <StatusPill {...status} />
-          </div>
+              {selectedSpace && (
+                <WindowLabel
+                  key={selectedSpace.windowId}
+                  space={selectedSpace}
+                  term={term}
+                  onSaved={setSnapshot}
+                  onError={(msg) => setToast({ msg, tone: 'error' })}
+                />
+              )}
+              <StatusPill {...status} />
+            </div>
 
-          <div className="glass-segment">
-            {(
-              [
-                ['headers', 'Headers'],
-                ['site', '站点数据'],
-                ['agent', 'Agent'],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className="glass-segment-btn"
-                data-active={mainTab === id}
-                onClick={() => void switchTab(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </header>
+            <div className="glass-segment">
+              {(
+                [
+                  ['headers', 'Headers'],
+                  ['site', '站点数据'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className="glass-segment-btn"
+                  data-active={mainTab === id}
+                  onClick={() => void switchTab(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </header>
+        )}
 
         <ToastBanner
           message={toast?.msg ?? snapshot.syncError}
@@ -367,7 +430,7 @@ export function DashboardApp() {
             onImported={(next, count) => {
               setSnapshot(next)
               closeImport()
-              setToast({ msg: '已导入 ' + count + ' 组 Header，点选后使用', tone: 'info' })
+              setToast({ msg: `已导入 ${count} 组 Header，选择 ${term} 后可切换组`, tone: 'info' })
             }}
           />
         )}
@@ -375,11 +438,10 @@ export function DashboardApp() {
         {mainTab === 'headers' && (
           <div className="flex flex-col gap-3">
             <div className="glass-card flex flex-wrap items-center justify-between gap-2 p-3">
-              <div className="flex min-w-0 items-center gap-4">
-                <HeaderToggle key={selectedSpace?.windowId} checked={enabled} onChange={toggle} />
+              <div key={selectedSpace?.windowId} className="flex min-w-0 flex-wrap items-center gap-2">
+                <HeaderToggle checked={enabled} onChange={toggle} />
                 {selectedSpace && (
                   <GroupPicker
-                    key={selectedSpace.windowId}
                     binding={binding}
                     groups={groups}
                     onChange={selectGroup}
@@ -423,6 +485,7 @@ export function DashboardApp() {
                 binding={binding}
                 editor={editor}
                 preset={group}
+                term={term}
                 onSaved={(next, msg) => {
                   setSnapshot(next)
                   setSavingPreset(false)
@@ -436,13 +499,13 @@ export function DashboardApp() {
               <p className="text-label text-amber-800">
                 {binding.responseHeaders?.some((h) => h.enabled)
                   ? '响应头和 CSP 需要先在 Filter 指定域名。'
-                  : '勾选后用于整个 Space。如需限制网站，请先设置 Filter。'}
+                  : `勾选后用于整个 ${term}。如需限制网站，请先设置 Filter。`}
               </p>
             )}
             {/* Live Auto-Apply Header Table */}
             <div className="glass-card flex flex-col gap-2 p-3.5">
-              <div className="flex items-center justify-between">
-                <span className="text-label font-semibold text-slate-800">请求头（勾选与编辑自动即时生效）</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-label font-semibold text-slate-800">请求头 · 修改后自动生效</span>
                 {selectedSpace && (
                   <button
                     type="button"
@@ -452,7 +515,7 @@ export function DashboardApp() {
                         await sendRuntimeMessage({ type: 'RELOAD_ACTIVE_TAB', windowId: selectedSpace.windowId })
                     }}
                   >
-                    <RefreshCw className="h-3.5 w-3.5" /> 刷新当前 Space 活跃页
+                    <RefreshCw className="h-3.5 w-3.5" /> 刷新当前页
                   </button>
                 )}
               </div>
@@ -463,6 +526,7 @@ export function DashboardApp() {
                 isAllDomains={!binding || binding.filter.mode === 'all' || !binding.filter.domains.length}
                 onChange={(headers) => patchBinding({ headers })}
                 onImport={!binding?.headers.length ? () => setImporting(true) : undefined}
+                term={term}
               />
             </div>
 
@@ -482,7 +546,7 @@ export function DashboardApp() {
                 onChange={(e) => setOpenUrl(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && void handleControlledOpen()}
                 placeholder="输入网址，让首次页面请求也带上 Header"
-                className="ego-input flex-1"
+                className="ego-input min-w-0 flex-1"
               />
               <button type="button" className="ego-btn ego-btn-primary" onClick={() => void handleControlledOpen()}>
                 带规则开新页
@@ -496,11 +560,17 @@ export function DashboardApp() {
             space={selectedSpace}
             allSpaces={snapshot.spaces}
             initialTabId={initialTabId ?? selectedSpace?.activeTabId ?? null}
+            term={term}
           />
         )}
 
-        {mainTab === 'agent' && (
-          <AgentPanel snapshot={snapshot} selectedSpace={selectedSpace} onSnapshot={(next) => setSnapshot(next)} />
+        {overview && (
+          <SpaceOverview
+            snapshot={snapshot}
+            onEdit={selectSpace}
+            onSnapshot={setSnapshot}
+            onError={(msg) => setToast({ msg, tone: 'error' })}
+          />
         )}
       </main>
     </div>

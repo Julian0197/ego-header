@@ -66,12 +66,12 @@ export async function resolveEgoSpace(rawId, instancePid) {
     throw Object.assign(new Error('多个 Ego Lite 实例，请同时指定 --instance'), { code: 'AMBIGUOUS_SPACE' })
   const host = candidates[0]
   if (host?.agentDisabled)
-    throw Object.assign(new Error('Ego Lite 中的 EgoHeader Agent 总开关已关闭，请在管理页 → Agent 开启连接'), {
+    throw Object.assign(new Error('Ego Lite 中的 EgoHeader 未启用 Agent 访问，请在「全部 Space」中为目标窗口开启「允许 Agent」'), {
       code: 'AGENT_DISABLED',
     })
   const target = host?.authorizedSpaces.find((s) => s.windowId === windowId)
   if (!target)
-    throw Object.assign(new Error(`未找到已授权的 Ego Lite 窗口 ${windowId}，请核对实例并在 Agent 页手动授权。`), {
+    throw Object.assign(new Error(`未找到已授权的 Ego Lite 窗口 ${windowId}，请核对实例并在「全部 Space」中手动授权。`), {
       code: 'NEEDS_USER_GRANT',
     })
   const result = { taskSpaceId, instancePid: host.instancePid, ...target }

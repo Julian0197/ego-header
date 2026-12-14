@@ -22,6 +22,7 @@ import type {
   SiteTarget,
   SpaceSummary,
   StorageEntry,
+  WindowTerm,
 } from '../../shared/types'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
 import { spaceLabel } from '../../shared/groups'
@@ -35,11 +36,13 @@ export function SiteDataPanel({
   allSpaces,
   initialTabId,
   compact = false,
+  term = 'Space',
 }: {
   space: SpaceSummary | null
   allSpaces: SpaceSummary[]
   initialTabId: number | null
   compact?: boolean
+  term?: WindowTerm
 }) {
   const [picked, setPicked] = useState<{ windowId: number; tabId: number } | null>(null)
   const [storeTab, setStoreTab] = useState<StoreTab>('cookies')
@@ -47,7 +50,7 @@ export function SiteDataPanel({
   const tabs = space.tabs.filter((t) => t.origin)
   const preferred = picked?.windowId === space.windowId ? picked.tabId : initialTabId
   const tab = tabs.find((t) => t.id === preferred) ?? tabs.find((t) => t.active) ?? tabs[0]
-  if (!tab) return <div className="p-3 text-caption text-slate-500">当前 Space 没有可读取的 HTTP(S) 页面</div>
+  if (!tab) return <div className="p-3 text-caption text-slate-500">{`当前 ${term} 没有可读取的 HTTP(S) 页面`}</div>
   return (
     <TabData
       key={`${space.windowId}:${tab.id}:${tab.url}`}
@@ -57,6 +60,7 @@ export function SiteDataPanel({
       httpTabsInSpace={tabs}
       allSpaces={allSpaces}
       compact={compact}
+      term={term}
       storeTab={storeTab}
       setStoreTab={setStoreTab}
     />
@@ -70,6 +74,7 @@ function TabData({
   httpTabsInSpace,
   allSpaces,
   compact,
+  term,
   storeTab,
   setStoreTab,
 }: {
@@ -79,6 +84,7 @@ function TabData({
   httpTabsInSpace: SpaceSummary['tabs']
   allSpaces: SpaceSummary[]
   compact: boolean
+  term: WindowTerm
   storeTab: StoreTab
   setStoreTab: (tab: StoreTab) => void
 }) {
@@ -364,7 +370,7 @@ function TabData({
           </button>
           {!compact && comparableTabs.length > 0 && (
             <button type="button" className="ego-btn !px-2 !py-1" onClick={() => setShowDiff((v) => !v)}>
-              <ArrowLeftRight className="h-3.5 w-3.5" /> 对比其他 Space / 标签
+              <ArrowLeftRight className="h-3.5 w-3.5" /> 对比其他 {term} / 标签
             </button>
           )}
         </div>
@@ -425,8 +431,8 @@ function TabData({
             <Globe className="h-3.5 w-3.5 shrink-0" />
             <span>
               {storeTab === 'cookies'
-                ? '改动或删除 Cookie 后，其他 Space 里的同一网站也可能需要重新登录。'
-                : '修改这里的数据，其他 Space 中的同一网站也可能受影响。'}
+                ? `改动或删除 Cookie 后，其他 ${term} 里的同一网站也可能需要重新登录。`
+                : `修改这里的数据，其他 ${term} 中的同一网站也可能受影响。`}
             </span>
           </>
         )}

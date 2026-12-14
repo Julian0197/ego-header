@@ -12,7 +12,6 @@ import {
   sniffPageDomains,
 } from './site-data'
 import {
-  appendAudit,
   changeSpace,
   serialize,
   getRevisions,
@@ -25,9 +24,12 @@ import {
   renameWindow,
   getPresets,
   getUndoMap,
+  getWindowTerm,
   importPresetRecords,
   pruneStaleWindows,
-  saveAgentPolicy,
+  setSpaceAccess,
+  setHeaderAccess,
+  setWindowTerm,
   savePresetRecord,
 } from './state'
 
@@ -184,7 +186,7 @@ export async function scheduleSync(change?: Parameters<SyncRules>[0]): Promise<S
     }
     syncLinkHandlers(windows, windowRules)
 
-    if (!change) await pruneStaleWindows(openWindowIds)
+    if (!change && await pruneStaleWindows(openWindowIds)) bridge.disconnect()
 
     const openTabs = new Set<number>()
     const updates: Promise<void>[] = []
@@ -316,7 +318,7 @@ async function readSpaces({
         revision: binding?.revision ?? revisions[win.id] ?? 0,
         ruleInstalled: Boolean(binding && !binding.paused && covered.length > 0),
         coveredTabCount: covered.length,
-        agentAllowed: allowedSet.has(win.id),
+        agentAllowed: agentPolicy.enabled && allowedSet.has(win.id),
         lastError: lastSyncError,
       }
     })
@@ -336,11 +338,12 @@ const bridge = new NativeBridgeController({
 })
 
 async function buildSnapshot(windowId?: number, tabId?: number, verify = false): Promise<ExtensionSnapshot> {
-  const [{ spaces, agentPolicy }, presets, auditLog, undoMap] = await Promise.all([
+  const [{ spaces, agentPolicy }, presets, auditLog, undoMap, windowTerm] = await Promise.all([
     readSpaces({ verify }),
     getPresets(),
     getAuditLog(),
     getUndoMap(),
+    getWindowTerm(),
   ])
 
   let resolvedWindowId = windowId ?? null
@@ -361,14 +364,14 @@ async function buildSnapshot(windowId?: number, tabId?: number, verify = false):
   }
 
   return {
-    extensionId: chrome.runtime.id,
     currentWindowId: resolvedWindowId,
     currentTabId: resolvedTabId,
+    windowTerm,
     spaces,
     presets,
     agentPolicy,
     auditLog,
-    bridgeStatus: bridge.getStatus(agentPolicy.enabled),
+    bridgeStatus: bridge.getStatus(),
     lastUndoByWindow,
     syncError: lastSyncError,
   }
@@ -434,16 +437,7 @@ async function handleRequest(msg: RuntimeRequest): Promise<unknown> {
       return buildSnapshot(msg.windowId)
 
     case 'APPLY_PRESET': {
-      const { undo } = await changeSpace(msg.windowId, { presetId: msg.presetId }, 'user', scheduleSync)
-      await appendAudit({
-        actor: 'user',
-        action: 'applyPreset',
-        windowId: msg.windowId,
-        spaceAlias: (await getWindowNames())[msg.windowId],
-        summary: undo.summary,
-        ok: true,
-        undoId: undo.id,
-      })
+      await changeSpace(msg.windowId, { presetId: msg.presetId }, 'user', scheduleSync)
       broadcastStateChanged()
       return buildSnapshot(msg.windowId)
     }
@@ -503,16 +497,16 @@ async function handleRequest(msg: RuntimeRequest): Promise<unknown> {
     case 'SNIFF_PAGE_DOMAINS':
       return sniffPageDomains(msg.tabId)
 
-    case 'UPDATE_AGENT_POLICY': {
-      const policy = await saveAgentPolicy(msg.patch)
-      if (policy.enabled) {
-        await bridge.ensureConnection()
-      } else {
-        bridge.disconnect()
-      }
+    case 'SET_SPACE_ACCESS':
+      await setSpaceAccess(msg.windowId, msg.allowed)
+      await bridge.ensureConnection()
       broadcastStateChanged()
       return buildSnapshot()
-    }
+
+    case 'SET_HEADER_ACCESS':
+      await setHeaderAccess(msg.name, msg.allowed)
+      broadcastStateChanged()
+      return buildSnapshot()
 
     case 'RECONNECT_BRIDGE': {
       await bridge.reconnect()
@@ -534,6 +528,11 @@ async function handleRequest(msg: RuntimeRequest): Promise<unknown> {
     case 'DELETE_WEB_STORAGE':
       await updateWebStorage(msg.target, msg.area, msg.key, msg.type === 'SET_WEB_STORAGE' ? msg.value : null)
       return readSiteData(msg.target.tabId, msg.target.windowId)
+
+    case 'SET_WINDOW_TERM':
+      await setWindowTerm(msg.term)
+      broadcastStateChanged()
+      return buildSnapshot()
 
     case 'DIFF_SITE_DATA':
       return diffSiteDataBetweenTabs(msg.leftTabId, msg.rightTabId, msg.kind)

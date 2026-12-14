@@ -288,3 +288,27 @@ button, input, select, textarea, .ego-popup-body, .ego-dashboard-body {
 
 .ego-menu [aria-selected="true"] { color: var(--color-sky-700); }
 .ego-menu [data-active="true"] { background: var(--color-sky-50); }
+
+.ego-dashboard-body main { container-type: inline-size; }
+
+.space-list-line {
+  display: grid;
+  grid-template-columns: minmax(154px, 1.2fr) minmax(0, 2fr) 145px 76px;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+}
+.space-list-line:first-child { padding-block: 10px; }
+.space-grant > span { display: none; }
+
+@container (max-width: 690px) {
+  .space-list-line {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 12px;
+  }
+  .space-list-line:first-child { display: none; }
+  .space-names { grid-column: 1 / -1; grid-row: 2; }
+  .space-grant { grid-column: 1 / -1; justify-self: start; }
+  .space-grant > span { display: inline; }
+}

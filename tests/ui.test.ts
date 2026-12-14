@@ -527,3 +527,142 @@ it('waits for the popup context and coalesces state broadcasts without dropping 
   expect(container.textContent).toBe('2')
   expect(sendMessage).toHaveBeenCalledTimes(3)
 })
+
+async function dashboard(search = '?windowId=1') {
+  const { DashboardApp } = await import('../src/ui/dashboard/DashboardApp')
+  const previous = window.location.href
+  history.replaceState(null, '', '/dashboard.html' + search)
+  onTestFinished(() => history.replaceState(null, '', previous))
+  const group = { ...DEFAULT_PRESETS[0], id: 'work', name: '联调组', updatedAt: 1 }
+  const spaces = [1, 2, 3, 4].map((windowId) => ({
+    windowId,
+    customName: '窗口' + windowId,
+    tabCount: 1,
+    tabs: [],
+    agentAllowed: false,
+    binding:
+      windowId === 3
+        ? null
+        : {
+            ...group,
+            windowId,
+            presetId: group.id,
+            paused: windowId === 2,
+            filter: { mode: 'all', domains: [] },
+            headers: [
+              { id: 'h', name: 'x-fe-env', value: 'lane-' + windowId, enabled: true, operation: 'set' },
+              { id: 'c', name: 'Cookie', value: 'PRIVATE', enabled: false, operation: 'set' },
+            ],
+          },
+  }))
+  const snapshot = {
+    currentWindowId: 1,
+    spaces,
+    lastUndoByWindow: {},
+    presets: [group],
+    agentPolicy: { enabled: false, allowedHeaders: ['x-tt-env'], allowedWindowIds: [] },
+    bridgeStatus: { connected: false },
+    auditLog: [],
+  }
+  const sendMessage = vi.fn(async (_msg: { type: string }) => ({ ok: true, data: snapshot }))
+  vi.stubGlobal('chrome', {
+    runtime: {
+      sendMessage,
+      getManifest: () => ({ version: '0.2.0' }),
+      onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+    },
+  })
+  await act(async () => root.render(createElement(DashboardApp)))
+  return sendMessage
+}
+
+it('keeps one Header switch and one group picker when changing Space repeatedly', async () => {
+  await dashboard()
+  for (const id of [2, 4, 3, 1, 4, 2, 1]) {
+    const button = Array.from(container.querySelectorAll<HTMLButtonElement>('aside button')).find((b) =>
+      b.textContent?.includes('窗口' + id)
+    )!
+    await act(async () => button.click())
+    const switches = container.querySelectorAll<HTMLInputElement>('input[aria-label="启用 Header"]')
+    expect(switches).toHaveLength(1)
+    expect(switches[0].checked).toBe(id !== 2)
+    expect(container.querySelectorAll('[aria-label="切换 Header 组"]')).toHaveLength(1)
+    expect(container.querySelector<HTMLInputElement>('input[placeholder="Value"]')?.value ?? '').toBe(
+      id === 3 ? '' : 'lane-' + id
+    )
+  }
+})
+
+it('lists every Space with header names only, and opens the requested editor', async () => {
+  const send = await dashboard('')
+  const main = container.querySelector('main')!
+  expect(main.textContent).toContain('Space 总览')
+  const preview = container.querySelector<HTMLDetailsElement>('aside details')!
+  await act(async () => preview.querySelector('summary')!.click())
+  expect(preview.open).toBe(true)
+  expect(preview.textContent).toContain('x-use-ppe')
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(main.querySelectorAll('[role=switch]')).toHaveLength(4)
+  expect(main.textContent).toContain('x-fe-env')
+  expect(main.textContent).toContain('暂无 Header')
+  expect(container.textContent).not.toMatch(/复制给 Agent|MCP|Native Host|桥接|CLI|PRIVATE|lane-/)
+  expect(Array.from(main.querySelectorAll('details label')).map((l) => l.textContent)).toContain('x-fe-env')
+  expect(main.querySelector('details')?.textContent).not.toContain('Cookie')
+  await act(async () =>
+    main.querySelector<HTMLButtonElement>('[aria-label="允许 Agent 操作 窗口2 · Space 2"]')!.click()
+  )
+  expect(send).toHaveBeenLastCalledWith({ type: 'SET_SPACE_ACCESS', windowId: 2, allowed: true })
+  await act(async () => main.querySelector<HTMLButtonElement>('[aria-label="编辑 窗口4 · Space 4"]')!.click())
+  expect(main.querySelector<HTMLInputElement>('input[placeholder="Value"]')!.value).toBe('lane-4')
+  expect(main.querySelectorAll('input[aria-label="启用 Header"]')).toHaveLength(1)
+  await act(async () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>('aside button'))
+      .find((b) => b.textContent?.includes('全部 Space'))!
+      .click()
+  )
+  expect(main.querySelectorAll('[role=switch]')).toHaveLength(4)
+})
+
+it('redirects old Agent links to the overview and grants only the selected header name', async () => {
+  const send = await dashboard('?view=agent&windowId=1')
+  const labels = container.querySelectorAll<HTMLLabelElement>('main details label')
+  const custom = Array.from(labels)
+    .find((l) => l.textContent === 'x-fe-env')!
+    .querySelector('input')!
+  expect(custom.checked).toBe(false)
+  await act(async () => custom.click())
+  expect(send).toHaveBeenLastCalledWith({ type: 'SET_HEADER_ACCESS', name: 'x-fe-env', allowed: true })
+})
+
+it('renders Chrome window terminology when windowTerm is 窗口 and allows toggling it', async () => {
+  const { DashboardApp } = await import('../src/ui/dashboard/DashboardApp')
+  const previous = window.location.href
+  history.replaceState(null, '', '/dashboard.html')
+  onTestFinished(() => history.replaceState(null, '', previous))
+  const snapshot = {
+    currentWindowId: 7,
+    windowTerm: '窗口' as const,
+    spaces: [{ windowId: 7, name: '窗口 7', tabCount: 1, tabs: [], agentAllowed: false, binding: null }],
+    lastUndoByWindow: {},
+    presets: [],
+    agentPolicy: { enabled: false, allowedHeaders: ['x-tt-env'], allowedWindowIds: [] },
+    bridgeStatus: { connected: false, failed: false },
+    auditLog: [],
+    syncError: null,
+  }
+  const sendMessage = vi.fn(async () => ({ ok: true, data: snapshot }))
+  vi.stubGlobal('chrome', {
+    runtime: {
+      sendMessage,
+      getManifest: () => ({ version: '0.2.0' }),
+      onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+    },
+  })
+  await act(async () => root.render(createElement(DashboardApp)))
+  expect(container.textContent).toContain('全部窗口')
+  expect(container.textContent).toContain('窗口总览')
+  expect(container.textContent).toContain('窗口 7')
+  const toggleBtn = container.querySelector<HTMLButtonElement>('[aria-label="切换 Space 或窗口称呼"]')!
+  await act(async () => toggleBtn.click())
+  expect(sendMessage).toHaveBeenLastCalledWith({ type: 'SET_WINDOW_TERM', term: 'Space' })
+})

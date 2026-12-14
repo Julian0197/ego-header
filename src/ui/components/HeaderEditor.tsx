@@ -2,7 +2,7 @@ import { ClipboardPaste, Eye, EyeOff, Plus, Save, ShieldAlert, Trash2, Upload } 
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { isSensitiveHeaderName, parseBulkHeadersText, validateHeaderRow } from '../../shared/compiler'
 import { makeId } from '../../shared/constants'
-import type { HeaderRow } from '../../shared/types'
+import type { HeaderRow, WindowTerm } from '../../shared/types'
 
 export interface HeaderEditorHandle {
   flush: () => Promise<boolean>
@@ -18,6 +18,7 @@ export function HeaderEditor({
   saveLabel = '保存为组',
   compact = false,
   isAllDomains = false,
+  term = 'Space',
 }: {
   headers: HeaderRow[]
   ref?: Ref<HeaderEditorHandle>
@@ -27,6 +28,7 @@ export function HeaderEditor({
   saveLabel?: string
   compact?: boolean
   isAllDomains?: boolean
+  term?: WindowTerm
 }) {
   const [draft, setDraft] = useState<HeaderRow[]>(headers)
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({})
@@ -131,7 +133,7 @@ export function HeaderEditor({
           <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
           <span>
             {hasSensitiveOnAll
-              ? '敏感头可能发往此 Space 的所有网站。建议用 Filter 指定域名。'
+              ? `敏感头可能发往此 ${term} 的所有网站。建议用 Filter 指定域名。`
               : '新增的敏感头默认不勾选。请先在 Filter 指定域名，再勾选需要的行。'}
           </span>
         </div>
@@ -271,7 +273,7 @@ export function HeaderEditor({
                 type="button"
                 className="ml-auto inline-flex cursor-pointer items-center gap-1 py-1 text-label text-sky-700 hover:text-sky-900"
                 onClick={onSavePreset}
-                title="保存到本机，在其他 Space 或重启后复用"
+                title={`保存到本机，在其他 ${term} 或重启后复用`}
               >
                 <Save className="h-3.5 w-3.5" /> {saveLabel}
               </button>

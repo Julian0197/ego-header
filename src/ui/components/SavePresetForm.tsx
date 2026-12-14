@@ -1,7 +1,7 @@
 import { useState, type RefObject } from 'react'
 import { isSensitiveHeaderName } from '../../shared/compiler'
 import { LANE_COLORS, deriveShortName } from '../../shared/constants'
-import type { ExtensionSnapshot, Preset, SpaceBinding } from '../../shared/types'
+import type { ExtensionSnapshot, Preset, SpaceBinding, WindowTerm } from '../../shared/types'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
 import type { HeaderEditorHandle } from './HeaderEditor'
 
@@ -30,12 +30,14 @@ export function SavePresetForm({
   editor,
   onSaved,
   onCancel,
+  term = 'Space',
 }: {
   binding: SpaceBinding
   preset?: Preset
   editor: RefObject<HeaderEditorHandle | null>
   onSaved: (next: ExtensionSnapshot, message: string) => void
   onCancel: () => void
+  term?: WindowTerm
 }) {
   const [name, setName] = useState(preset?.name ?? '')
   const updating = preset && name.trim() === preset.name
@@ -84,7 +86,7 @@ export function SavePresetForm({
       }}
     >
       <p className="w-full text-label text-slate-700">
-        {preset ? '保留组名可更新当前组，改名可另存为新组。' : '保存到本机后，可在其他 Space 或重启后复用这组 Header。'}
+        {preset ? '保留组名可更新当前组，改名可另存为新组。' : `保存到本机后，可在其他 ${term} 或重启后复用这组 Header。`}
         {hasSensitive && <span className="block text-amber-800">敏感值也会以明文保存，包括未勾选的行。</span>}
       </p>
       <input

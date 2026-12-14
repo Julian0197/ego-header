@@ -1,8 +1,8 @@
 import { DEFAULT_PRESETS, LANE_COLORS } from './constants'
-import type { DomainFilter, HeaderDraft, Preset, SpaceBinding, SpaceSummary } from './types'
+import type { DomainFilter, HeaderDraft, Preset, SpaceBinding, SpaceSummary, WindowTerm } from './types'
 
-export function spaceLabel(space: SpaceSummary, withId = false) {
-  const id = 'Space ' + space.windowId
+export function spaceLabel(space: SpaceSummary, withId = false, term: WindowTerm = 'Space') {
+  const id = `${term} ${space.windowId}`
   if (!space.customName) return id
   return withId ? space.customName + ' · ' + id : space.customName
 }

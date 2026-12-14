@@ -1,7 +1,7 @@
 import { Dropdown } from './Dropdown'
 import { Pencil } from 'lucide-react'
 import { useState } from 'react'
-import type { SpaceSummary, ExtensionSnapshot } from '../../shared/types'
+import type { SpaceSummary, ExtensionSnapshot, WindowTerm } from '../../shared/types'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
 import { spaceLabel } from '../../shared/groups'
 
@@ -9,6 +9,7 @@ export function WindowLabel({
   space,
   spaces,
   currentId,
+  term = 'Space',
   onSelect,
   onSaved,
   onError,
@@ -16,6 +17,7 @@ export function WindowLabel({
   space: SpaceSummary
   spaces?: SpaceSummary[]
   currentId?: number | null
+  term?: WindowTerm
   onSelect?: (id: number) => void
   onSaved: (snapshot: ExtensionSnapshot) => void
   onError: (msg: string) => void
@@ -26,7 +28,7 @@ export function WindowLabel({
     const trimmed = name.trim()
     setEdit(false)
     if (trimmed === (space.customName ?? '')) return
-    if (/^\d+$/.test(trimmed)) return onError('纯数字用于 Space ID，名称请加上文字')
+    if (/^\d+$/.test(trimmed)) return onError(`纯数字用于 ${term} ID，名称请加上文字`)
     try {
       onSaved(
         await sendRuntimeMessage<ExtensionSnapshot>({ type: 'RENAME_SPACE', windowId: space.windowId, name: trimmed })
@@ -54,7 +56,7 @@ export function WindowLabel({
       />
     )
   const multi = spaces && spaces.length > 1
-  const tip = spaceLabel(space, true)
+  const tip = spaceLabel(space, true, term)
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1">
       {multi ? (
@@ -63,22 +65,22 @@ export function WindowLabel({
           plain
           className="max-w-full text-heading font-bold text-slate-900"
           value={String(space.windowId)}
-          display={spaceLabel(space)}
+          display={spaceLabel(space, false, term)}
           options={spaces.map((s) => ({
             value: String(s.windowId),
-            label: (s.windowId === currentId ? '当前 · ' : '') + spaceLabel(s, true),
+            label: (s.windowId === currentId ? '当前 · ' : '') + spaceLabel(s, true, term),
           }))}
           onChange={(id) => onSelect?.(Number(id))}
         />
       ) : (
         <span className="truncate text-heading font-bold text-slate-900" title={tip}>
-          {spaceLabel(space)}
+          {spaceLabel(space, false, term)}
         </span>
       )}
       <button
         type="button"
         aria-label="重命名窗口"
-        title="为 Space 命名，授权后 Agent 可按名称操作。本次会话有效"
+        title={`为 ${term} 命名，授权后 Agent 可按名称操作。本次会话有效`}
         onClick={() => {
           setName(space.customName ?? '')
           setEdit(true)

@@ -143,8 +143,9 @@ async function runCli([cmd, ...args]) {
       const brief = briefSpaces(data)
       if (v.json) return print(v.brief ? brief : data)
       for (const i of brief.instances) {
+        const unit = i.browserName === 'Chrome' ? '窗口' : 'Space'
         console.log(
-          `${i.browserName || '浏览器'} PID ${i.instancePid} · 已授权 ${i.authorizedSpaces.length}/${i.totalOpenSpaces} 个 Space`
+          `${i.browserName || '浏览器'} PID ${i.instancePid} · 已授权 ${i.authorizedSpaces.length}/${i.totalOpenSpaces} 个 ${unit}`
         )
         for (const s of i.authorizedSpaces) {
           const state = s.paused ? '已暂停' : s.ruleInstalled ? '已安装' : '未安装规则'
@@ -153,7 +154,7 @@ async function runCli([cmd, ...args]) {
           )
         }
       }
-      if (!data.authorizedSpaces.length) console.log('请在 EgoHeader → Agent 勾选要授权的 Space。')
+      if (!data.authorizedSpaces.length) console.log('请在「全部 Space」中为目标窗口开启「允许 Agent」。')
       return
     }
     case 'get':

@@ -6,6 +6,7 @@ export const NATIVE_HOST_NAME = 'com.egoheader.bridge'
 export const STORAGE_KEYS = {
   PRESETS: 'egoheader:presets:v1',
   AGENT_POLICY: 'egoheader:agentPolicy:v1',
+  UI_PREFS: 'egoheader:uiPrefs:v1',
   SESSION_NAMES: 'egoheader:session:names:v1',
   SESSION_BINDINGS: 'egoheader:session:bindings:v1',
   SESSION_UNDOS: 'egoheader:session:undos:v1',

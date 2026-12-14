@@ -130,14 +130,16 @@ export function printDoctor(report) {
     console.log('若刚升级 Node 或更换扩展 ID，请在同一仓库重跑 pnpm run setup')
   if (!report.checks.path) console.log('请将 ~/.local/bin 放在 PATH 前面，再运行 egoh doctor')
   console.log('ego-browser CLI（可选）', report.egoBrowser ? '已找到' : '未找到')
-  for (const i of report.instances)
+  for (const i of report.instances) {
+    const unit = i.browser === 'Chrome' ? '窗口' : 'Space'
     console.log(
       i.disabled
-        ? `${i.browser ?? '浏览器'} PID ${i.instancePid} · Agent 总开关未开启`
-        : `${i.browser ?? '浏览器'} PID ${i.instancePid} · 已授权 ${i.authorized}/${i.total} 个 Space`
+        ? `${i.browser ?? '浏览器'} PID ${i.instancePid} · 未开启 Agent 访问`
+        : `${i.browser ?? '浏览器'} PID ${i.instancePid} · 已授权 ${i.authorized}/${i.total} 个 ${unit}`
     )
+  }
   if (report.instances.some((i) => i.legacy))
     console.log('部分连接未报告组信息或旧版桥接，旧扩展可能不支持暂停。升级前请保留当前配置。')
   if (report.bridgeError) console.log('桥接不可用', report.bridgeError)
-  if (!report.ready) console.log('请核对安装结果，在浏览器加载扩展，并在管理页 → Agent 连接和授权目标窗口。')
+  if (!report.ready) console.log('请核对安装结果，在浏览器加载扩展，并在「全部 Space」中为目标窗口开启「允许 Agent」。')
 }

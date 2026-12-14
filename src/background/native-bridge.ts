@@ -7,7 +7,7 @@ import type { AgentPolicy, BridgeStatus, SpaceSummary } from '../shared/types'
 import { allowedDomain, allowedHeader } from './policy'
 import { controlledOpenUrl, normalizeHttpUrl } from './controlled-open'
 import { readSiteData } from './site-data'
-import { appendAudit, changeSpace, serialize, type SyncRules, getAgentPolicy, getPresets } from './state'
+import { appendAudit, changeSpace, serialize, type SyncRules, getAgentPolicy, getPresets, recordDetectedBrowser } from './state'
 
 export interface NativeCommandEnvelope {
   id: string
@@ -26,9 +26,6 @@ export class NativeBridgeController {
   private port: chrome.runtime.Port | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private connected = false
-  private mcpConfig: string | null = null
-  private instancePid: number | null = null
-  private lastConnectedAt: number | null = null
   private lastError: string | null = null
   private backoffMs = 2000
   private callbacks: BridgeCallbacks
@@ -37,17 +34,8 @@ export class NativeBridgeController {
     this.callbacks = callbacks
   }
 
-  getStatus(enabled: boolean): BridgeStatus {
-    return {
-      enabled,
-      connected: this.connected,
-      mcpConfig: this.connected ? this.mcpConfig : null,
-      instancePid: this.connected ? this.instancePid : null,
-      lastConnectedAt: this.lastConnectedAt,
-      lastError: this.lastError,
-      extensionId: chrome.runtime.id,
-      hostName: NATIVE_HOST_NAME,
-    }
+  getStatus(): BridgeStatus {
+    return { connected: this.connected, failed: !!this.lastError }
   }
 
   async ensureConnection(): Promise<void> {
@@ -145,11 +133,11 @@ export class NativeBridgeController {
     const msg = raw as Record<string, unknown>
     if (msg.type === 'hello_ack' && typeof msg.pid === 'number' && msg.mcpConfig) {
       this.connected = true
-      this.instancePid = msg.pid
-      this.mcpConfig = JSON.stringify(msg.mcpConfig, null, 2)
-      this.lastConnectedAt = Date.now()
       this.lastError = null
       this.backoffMs = 2000
+      if (typeof msg.browserName === 'string') {
+        await recordDetectedBrowser(msg.browserName)
+      }
       this.callbacks.notifyUi()
       return
     }
@@ -196,7 +184,7 @@ export class NativeBridgeController {
     const authorized = spaces.filter((s) => allowedWindowIds.includes(s.windowId))
 
     if (authorized.length === 0) {
-      const e = new Error('尚未授权任何 Space 给 Agent，请在 EgoHeader 的 Agent 标签页勾选允许的 Space')
+      const e = new Error('尚未授权任何 Space 给 Agent，请在「全部 Space」中为目标窗口开启「允许 Agent」')
       ;(e as { code?: string }).code = 'NEEDS_USER_GRANT'
       throw e
     }
@@ -218,7 +206,7 @@ export class NativeBridgeController {
       throw Object.assign(new Error('Space 名称不唯一，请使用 windowId'), { code: 'AMBIGUOUS_SPACE' })
     if (matches.length === 1) return matches[0]
 
-    throw Object.assign(new Error('目标 Space 未授权或已关闭，请在 EgoHeader 的 Agent 页核对'), {
+    throw Object.assign(new Error('目标 Space 未授权或已关闭，请在「全部 Space」中核对'), {
       code: 'NEEDS_USER_GRANT',
     })
   }
@@ -244,7 +232,7 @@ export class NativeBridgeController {
   private async runCommand(env: NativeCommandEnvelope): Promise<unknown> {
     const policy = await getAgentPolicy()
     if (!policy.enabled) {
-      const e = new Error('Agent 访问已关闭，请在 EgoHeader 的 Agent 标签页开启')
+      const e = new Error('Agent 访问已关闭，请在「全部 Space」中为目标窗口开启「允许 Agent」')
       ;(e as { code?: string }).code = 'AGENT_DISABLED'
       throw e
     }

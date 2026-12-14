@@ -115,20 +115,16 @@ export interface SpaceSummary {
 }
 
 export interface BridgeStatus {
-  enabled: boolean
   connected: boolean
-  mcpConfig: string | null
-  instancePid: number | null
-  lastConnectedAt: number | null
-  lastError: string | null
-  extensionId: string
-  hostName: string
+  failed: boolean
 }
 
+export type WindowTerm = 'Space' | '窗口'
+
 export interface ExtensionSnapshot {
-  extensionId: string
   currentWindowId: number | null
   currentTabId: number | null
+  windowTerm?: WindowTerm
   spaces: SpaceSummary[]
   presets: Preset[]
   agentPolicy: AgentPolicy
@@ -223,11 +219,13 @@ export type RuntimeRequest =
   | { type: 'CONTROLLED_OPEN'; windowId: number; url: string; active?: boolean }
   | { type: 'RELOAD_ACTIVE_TAB'; windowId: number }
   | { type: 'SNIFF_PAGE_DOMAINS'; tabId: number }
-  | { type: 'UPDATE_AGENT_POLICY'; patch: Partial<AgentPolicy> }
+  | { type: 'SET_SPACE_ACCESS'; windowId: number; allowed: boolean }
+  | { type: 'SET_HEADER_ACCESS'; name: string; allowed: boolean }
   | { type: 'RECONNECT_BRIDGE' }
   | { type: 'GET_SITE_DATA'; tabId: number; windowId: number }
   | { type: 'SET_COOKIE'; target: SiteTarget; cookie: { name: string; value: string }; cookieKey?: string }
   | { type: 'DELETE_COOKIE'; target: SiteTarget; cookieKey: string }
   | { type: 'SET_WEB_STORAGE'; target: SiteTarget; area: 'local' | 'session'; key: string; value: string }
   | { type: 'DELETE_WEB_STORAGE'; target: SiteTarget; area: 'local' | 'session'; key: string }
+  | { type: 'SET_WINDOW_TERM'; term: WindowTerm }
   | { type: 'DIFF_SITE_DATA'; leftTabId: number; rightTabId: number; kind: 'cookies' | 'local' | 'session' }

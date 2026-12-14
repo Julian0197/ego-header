@@ -170,7 +170,13 @@ export function startNativeHost({ stdin = process.stdin, stdout = process.stdout
     }
     if (!listening) return
     pendingHello = false
-    writeNativeMessage(stdout, { type: 'hello_ack', pid: process.pid, socketPath, mcpConfig: mcpConfig() })
+    writeNativeMessage(stdout, {
+      type: 'hello_ack',
+      pid: process.pid,
+      browserName: meta.browserName,
+      socketPath,
+      mcpConfig: mcpConfig(),
+    })
   }
 
   server.on('error', (err) => {

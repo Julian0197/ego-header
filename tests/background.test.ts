@@ -715,3 +715,77 @@ it('keeps Space drafts in both directions when the agent switches groups', async
   expect(JSON.stringify(await agent('spaces.list'))).not.toContain('mine')
   expect(rules).toHaveLength(0)
 })
+
+it('enables only the selected Space, preserves other live grants and disconnects on last revoke', async () => {
+  const disconnect = vi.fn()
+  const connectNative = vi.fn(() => ({
+    disconnect,
+    postMessage: vi.fn(),
+    onMessage: { addListener: vi.fn() },
+    onDisconnect: { addListener: vi.fn() },
+  }))
+  Object.assign(chrome.runtime, { connectNative })
+  await saveAgentPolicy({ enabled: false, allowedWindowIds: [1], allowedHeaders: ['x-a'] })
+  const access = (windowId: number, allowed: boolean) => request({ type: 'SET_SPACE_ACCESS', windowId, allowed })
+  const initial = await access(2, true)
+  expect(initial.agentPolicy).toMatchObject({ enabled: true, allowedWindowIds: [2], allowedHeaders: ['x-a'] })
+  expect(initial.spaces.map((s) => s.agentAllowed)).toEqual([false, true])
+  await Promise.all([access(1, true), access(2, false)])
+  expect((await getAgentPolicy()).allowedWindowIds).toEqual([1])
+  expect(disconnect).not.toHaveBeenCalled()
+  await access(1, false)
+  expect(await getAgentPolicy()).toMatchObject({ enabled: false, allowedWindowIds: [] })
+  expect(disconnect).toHaveBeenCalledOnce()
+  expect(connectNative).toHaveBeenCalledOnce()
+})
+
+it('keeps custom headers opt-in and blocks sensitive names and malformed input', async () => {
+  const allow = (name: string, allowed = true) => request({ type: 'SET_HEADER_ACCESS', name, allowed })
+  await saveAgentPolicy({ allowedHeaders: [] })
+  for (const name of ['Authorization', 'cookie', 'X-Auth-Token', 'invalid name', ''])
+    await expect(allow(name)).rejects.toThrow()
+  await expect(agent('headers.set', { headers: [header('x-fe-env')] })).rejects.toThrow()
+  await Promise.all([allow(' X-FE-Env '), allow('x-tt-env')])
+  expect(await getAgentPolicy()).toMatchObject({
+    enabled: true,
+    allowedWindowIds: [1],
+    allowedHeaders: ['x-fe-env', 'x-tt-env'],
+  })
+  await agent('headers.set', { headers: [header('x-fe-env')] })
+  await allow('x-fe-env', false)
+  expect(await agent('headers.get')).toMatchObject({ headers: [{ name: 'x-fe-env', value: '[REDACTED]' }] })
+  expect((await getBindings())[1].headers[0].value).toBe('fixture')
+  expect((await getAgentPolicy()).allowedHeaders).toEqual(['x-tt-env'])
+})
+
+it('disconnects when the last authorized Space closes and omits host details from UI snapshots', async () => {
+  const disconnect = vi.fn()
+  let receive!: (msg: unknown) => void
+  Object.assign(chrome.runtime, {
+    connectNative: () => ({
+      postMessage: vi.fn(),
+      disconnect,
+      onMessage: {
+        addListener(fn: typeof receive) {
+          receive = fn
+        },
+      },
+      onDisconnect: { addListener: vi.fn() },
+    }),
+  })
+  await request({ type: 'SET_SPACE_ACCESS', windowId: 1, allowed: true })
+  receive({ type: 'hello_ack', pid: 777, mcpConfig: { secret: 'not-for-the-dashboard' } })
+  expect((await snapshot()).bridgeStatus).toEqual({ connected: true, failed: false })
+  tabs.shift()
+  const next = await snapshot()
+  expect(next.agentPolicy).toMatchObject({ enabled: false, allowedWindowIds: [] })
+  expect(next.bridgeStatus.connected).toBe(false)
+  expect(disconnect).toHaveBeenCalledOnce()
+})
+
+it('preserves manual undo without adding a manual switch to Agent activity', async () => {
+  const preset = (await snapshot()).presets[0]
+  const updated = await request({ type: 'APPLY_PRESET', windowId: 1, presetId: preset.id })
+  expect(updated.lastUndoByWindow[1]?.actor).toBe('user')
+  expect(updated.auditLog).toEqual([])
+})

@@ -1,6 +1,6 @@
 import { assertAgentChange } from './policy'
 import { validateTraffic } from '../shared/traffic'
-import { parseDomainFilter } from '../shared/compiler'
+import { isSensitiveHeaderName, parseDomainFilter, validateHeaderRow } from '../shared/compiler'
 import {
   DEFAULT_AGENT_POLICY,
   DEFAULT_PRESETS,
@@ -9,13 +9,40 @@ import {
   deriveShortName,
   makeId,
 } from '../shared/constants'
-import type { AgentPolicy, AuditEntry, Preset, SpaceBinding, UndoRecord } from '../shared/types'
+import type { AgentPolicy, AuditEntry, Preset, SpaceBinding, UndoRecord, WindowTerm } from '../shared/types'
 
 const MAX_UNDO_PER_WINDOW = 15
 const MAX_AUDIT_ENTRIES = 60
 
 function clone<T>(val: T): T {
   return JSON.parse(JSON.stringify(val))
+}
+
+interface UiPrefs {
+  windowTerm?: WindowTerm
+  detectedBrowser?: string
+}
+
+export async function getWindowTerm(): Promise<WindowTerm> {
+  const res = await chrome.storage.local.get(STORAGE_KEYS.UI_PREFS)
+  const prefs = res[STORAGE_KEYS.UI_PREFS] as UiPrefs | undefined
+  if (prefs?.windowTerm === '窗口' || prefs?.windowTerm === 'Space') return prefs.windowTerm
+  return prefs?.detectedBrowser === 'Chrome' ? '窗口' : 'Space'
+}
+
+export async function setWindowTerm(term: WindowTerm): Promise<WindowTerm> {
+  const res = await chrome.storage.local.get(STORAGE_KEYS.UI_PREFS)
+  const prefs = (res[STORAGE_KEYS.UI_PREFS] as UiPrefs | undefined) ?? {}
+  await chrome.storage.local.set({ [STORAGE_KEYS.UI_PREFS]: { ...prefs, windowTerm: term } })
+  return term
+}
+
+export async function recordDetectedBrowser(browserName: string): Promise<void> {
+  if (browserName !== 'Chrome' && browserName !== 'Ego Lite') return
+  const res = await chrome.storage.local.get(STORAGE_KEYS.UI_PREFS)
+  const prefs = (res[STORAGE_KEYS.UI_PREFS] as UiPrefs | undefined) ?? {}
+  if (prefs.detectedBrowser === browserName) return
+  await chrome.storage.local.set({ [STORAGE_KEYS.UI_PREFS]: { ...prefs, detectedBrowser: browserName } })
 }
 
 export async function getPresets(): Promise<Preset[]> {
@@ -65,6 +92,33 @@ export async function saveAgentPolicy(patch: Partial<AgentPolicy>): Promise<Agen
   await chrome.storage.local.set({ [key]: { allowedHeaders, allowedDomains } })
   await chrome.storage.session.set({ [key]: { enabled, allowedWindowIds } })
   return { enabled, allowedWindowIds, allowedHeaders, allowedDomains }
+}
+
+// Run inside serialize(): multiple dashboards can be open with different snapshots.
+export async function setSpaceAccess(windowId: number, allowed: boolean) {
+  const policy = await getAgentPolicy()
+  // A previous master switch could leave dormant grants behind. Never reactivate those.
+  const ids = new Set(policy.enabled ? policy.allowedWindowIds : [])
+  if (allowed) {
+    await chrome.windows.get(windowId, { windowTypes: ['normal'] })
+    ids.add(windowId)
+  } else {
+    ids.delete(windowId)
+  }
+  await saveAgentPolicy({ enabled: ids.size > 0, allowedWindowIds: [...ids] })
+}
+
+export async function setHeaderAccess(input: string, allowed: boolean) {
+  const name = input.trim().toLowerCase()
+  if (allowed) {
+    if (isSensitiveHeaderName(name)) throw new Error('敏感请求头不能授权给 Agent')
+    const check = validateHeaderRow({ name, operation: 'set', value: '' })
+    if (!check.valid) throw new Error(check.reason)
+  }
+  const names = new Set((await getAgentPolicy()).allowedHeaders)
+  if (allowed) names.add(name)
+  else names.delete(name)
+  await saveAgentPolicy({ allowedHeaders: [...names] })
 }
 
 export async function getWindowNames(): Promise<Record<number, string>> {
@@ -274,6 +328,7 @@ export async function importPresetRecords(incoming: Preset[]): Promise<Preset[]>
   return merged
 }
 
+/** Returns true when pruning revoked the last window and the bridge should disconnect. */
 export async function pruneStaleWindows(openWindowIds: Set<number>): Promise<boolean> {
   const keys = [
     STORAGE_KEYS.SESSION_NAMES,
@@ -296,6 +351,8 @@ export async function pruneStaleWindows(openWindowIds: Set<number>): Promise<boo
   if (changed) await chrome.storage.session.set(state)
   const policy = await getAgentPolicy()
   const allowedWindowIds = policy.allowedWindowIds.filter((id) => openWindowIds.has(id))
-  if (allowedWindowIds.length !== policy.allowedWindowIds.length) await saveAgentPolicy({ allowedWindowIds })
-  return changed
+  if (allowedWindowIds.length === policy.allowedWindowIds.length) return false
+  const enabled = policy.enabled && allowedWindowIds.length > 0
+  await saveAgentPolicy({ allowedWindowIds, enabled })
+  return !enabled
 }

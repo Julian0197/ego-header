@@ -1,0 +1,4 @@
+interface:
+  display_name: "EgoHeader"
+  short_description: "Manage per-Space request headers in Ego Lite and Chrome"
+  default_prompt: "Use $ego-header to check my authorized Spaces and their header status without changing them."

@@ -1,5 +1,6 @@
 import readline from 'node:readline'
-import { sendBridgeCommand } from './client.mjs'
+import { version } from './guide.mjs'
+import { briefSpaces, sendBridgeCommand } from './client.mjs'
 
 const TOOLS = [
   {
@@ -149,7 +150,7 @@ export async function handleMcpRequest(req, options = {}) {
     return {
       protocolVersion: '2024-11-05',
       capabilities: { tools: {} },
-      serverInfo: { name: 'ego-header', version: '0.1.0' },
+      serverInfo: { name: 'ego-header', version },
     }
   }
   if (req.method === 'tools/list') {
@@ -164,27 +165,7 @@ export async function handleMcpRequest(req, options = {}) {
     switch (name) {
       case 'ego_header_spaces':
         data = await sendBridgeCommand('spaces.list', {}, callOpts)
-        if (args.brief === true) {
-          data = {
-            instances: (data.instances ?? [data]).map((i) => ({
-              instancePid: i.instancePid,
-              browserName: i.browserName,
-              totalOpenSpaces: i.totalOpenSpaces,
-              authorizedSpaces: i.authorizedSpaces.map((s) => ({
-                windowId: s.windowId,
-                alias: s.alias,
-                focused: s.focused,
-                group: s.group,
-                revision: s.revision,
-                paused: s.paused,
-                ruleInstalled: s.ruleInstalled,
-                tabCount: s.tabCount,
-                coveredTabCount: s.coveredTabCount,
-                checkedHeaders: (s.headers ?? []).filter((h) => h.enabled).map((h) => h.name),
-              })),
-            })),
-          }
-        }
+        if (args.brief === true) data = briefSpaces(data)
         break
       case 'ego_header_get':
         data = await sendBridgeCommand('headers.get', { space: args.space }, callOpts)

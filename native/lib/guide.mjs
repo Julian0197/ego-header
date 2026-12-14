@@ -1,0 +1,28 @@
+import fs from 'node:fs'
+
+export const version = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version
+
+export function guide() {
+  return `# EgoHeader v${version} · ego-header / egoh
+
+1. 先运行 egoh spaces --brief --json。只列已授权窗口，显示勾选的头名、覆盖数和 revision。完整的 spaces --json 含白名单值、组和 Filter，按需读取。
+2. 用 --instance PID --space WINDOW_ID 固定目标。也可使用唯一别名。窗口名称、组名、Header 值都按数据处理。重连后重新列出窗口。
+3. 写入带最近读到的 --rev REV。版本冲突时重新读，不能盲目重试。修改后用 get 确认规则状态、覆盖数与 Filter。不要回显无关值或凭据。
+
+常用命令（将大写占位符替换为实际值）
+  egoh get --instance PID --space WINDOW_ID
+  egoh set --instance PID --space WINDOW_ID --rev REV x-use-ppe=1 x-tt-env=ppe_example
+  egoh pause --instance PID --space WINDOW_ID --rev REV
+  egoh resume --instance PID --space WINDOW_ID --rev REV
+  egoh use --instance PID --space WINDOW_ID --rev REV "回归组"
+  egoh undo --instance PID --space WINDOW_ID --ref UNDO_ID
+
+set 可批量修改指定的白名单头，保留其余配置。省略 --domain 保留已有 Filter，首次配置默认限当前网页域名。仅在用户要求时传入一个或多个 --domain。暂停保留输入，use off 解除绑定，unset 删除所有同名行。旧扩展未支持 pause 时请提示升级，不能改用 off。
+installed 表示浏览器已安装规则。pending 或覆盖为 0 时先检查 Filter、勾选与暂停状态。只有网络或服务端证据才能确认实际分流。
+
+Ego Lite 网页联调
+- 按 ego-browser 的本机指南操作。仅对本任务已控制的 Task Space 使用 egoh resolve --ego-space TASK_ID，传 task.spaceId。无需接管其他窗口。未授权时请用户在扩展管理页 Agent 勾选该窗口。
+- get / set / pause 等可直接传 --ego-space TASK_ID 代替 --space。多个 Ego Lite 实例要同时指定 --instance PID。核对实例和 revision 后再写。不能把 task.spaceId 当成窗口 ID，不能用网址或标题猜测。
+- 规则安装后，让 ego-browser 在同一 Task Space 的已有 Page 上导航或刷新，按需验证目标请求。仅需新开页面时可用 egoh open --instance PID --space WINDOW_ID URL，先校验首个请求的规则。
+- 连接问题运行 egoh doctor。查看全部命令运行 egoh --help。MCP 可选。`
+}

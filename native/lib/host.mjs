@@ -18,10 +18,19 @@ export function getHostsDir() {
 
 // Ego Lite and Chrome can send the same UA. Inspect only our parent executable
 // once at startup and never forward process paths or command-line arguments.
-function browserName() {
+export function browserName(legacyHostPid) {
   if (process.platform !== 'darwin') return null
   try {
-    const command = execFileSync('/bin/ps', ['-p', String(process.ppid), '-o', 'comm='], {
+    // Older live hosts predate browserName. Resolve just their parent PID on macOS.
+    const pid =
+      legacyHostPid === undefined
+        ? String(process.ppid)
+        : execFileSync('/bin/ps', ['-p', String(legacyHostPid), '-o', 'ppid='], {
+            encoding: 'utf8',
+            timeout: 500,
+          }).trim()
+    if (!/^\d+$/.test(pid)) return null
+    const command = execFileSync('/bin/ps', ['-p', pid, '-o', 'comm='], {
       encoding: 'utf8',
       timeout: 500,
     })

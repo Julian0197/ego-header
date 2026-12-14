@@ -108,13 +108,21 @@ Cookie 专项规则和 URL 重定向会跳过。无法等价转换的过滤条�
 
 ## 接入 Agent
 
-EgoHeader 提供本机 CLI 和 MCP 服务。下面以 macOS 上的 Ego Lite 和 Chrome 为例。
+默认用 **Skill + CLI**。新会话可以发现简短的 [EgoHeader Skill](skills/ego-header/SKILL.md)，需要操作时再运行 `egoh skill` 获取本机版本的完整指南。已有 MCP 的客户端也可以继续用。
 
 ### 连接与授权
 
-1. 在仓库根目录执行 `pnpm run install:native`。脚本使用 Node 的绝对路径注册本机助手，将 `com.egoheader.bridge.json` 写入 `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/`。仓库或 Node 路径改变后重新运行。
-2. 点 **↗ → Agent**，打开「允许本次会话连接 Agent」。看到「桥接已连接」后，只勾选要交给 Agent 操作的 Space，并核对白名单。两个浏览器要分别授权。
-3. 点「复制 MCP 配置」，或运行 `node native/bin/ego-header.mjs mcp-config`。按客户端要求添加 `ego-header` 这个 stdio 服务，使用输出中的 `command` 和 `args`。只用 CLI 时可以跳过这一步。
+以下步骤适用于 macOS 上的 Ego Lite 和 Chrome。先按[安装](#安装)加载扩展，再在仓库根目录运行一次。
+
+```bash
+pnpm run setup
+```
+
+1. 脚本为当前用户注册 Native Host，安装 `~/.local/bin/ego-header` 和短命令 `egoh`，将仓库中的 Skill 链接到 `~/.agents/skills/ego-header` 和 `~/.claude/skills/ego-header`。保留这个仓库和分支，命令及 Skill 会直接使用这里的代码。脚本不会改 MCP 配置、重载扩展或授权窗口。
+2. 在扩展中点 **↗ → Agent**，打开「允许本次会话连接 Agent」。看到「桥接已连接」后，勾选要交给 Agent 操作的 Space，核对白名单。两个浏览器需分别授权。
+3. 运行 `egoh doctor` 检查安装和连接，运行 `egoh spaces --brief --json` 查看已授权窗口。新开 Codex 或 Claude Code 会话后可直接说下面的示例。如果命令找不到，检查 `~/.local/bin` 是否在 PATH 中，或用 `~/.local/bin/egoh doctor`。
+
+`setup` 可以重复执行。第一次尚未连接浏览器也能安装成功。`doctor --json` 的 `installed` 表示本机安装检查通过，`ready` 另要求至少一个窗口在线且已授权。旧版连接不一定支持新命令，缺少组信息时会提示。升级 Node 后在同一仓库重跑安装，出现同名文件冲突时先核对路径。
 
 ![Agent 页的连接开关、Space 授权和 Header 白名单](docs/images/dashboard-agent.png)
 
@@ -134,43 +142,52 @@ EgoHeader 提供本机 CLI 和 MCP 服务。下面以 macOS 上的 Ego Lite 和 
 
 > 撤销你刚才对「结算联调」的修改，再核对一次。「回归对照」保持原样。
 
-调用 MCP 时，先用 `ego_header_spaces` 的 `brief: true` 查窗口，未授权的窗口只计入总数。随后把同一条记录的 `instancePid` 和 `windowId`（转为字符串，传入 `space`）交给 `ego_header_get` 或 `ego_header_set`，写入时用 `expectedRev` 传回读到的 `revision`。同名会拒绝操作，重连后重新获取实例号。
-
 规则已安装只说明浏览器端完成了配置，实际进入哪个环境还需通过网络请求或服务端结果确认。
 
 ### CLI 示例
 
-下面的例子假设窗口已命名为「结算联调」。运行前把演示域名和组名替换成实际值。
+先查窗口，再用同一条记录里的实例号、窗口 ID 和版本号。下面的数字和域名都是示例，写入前替换成当前值。每次改动后重新读取版本，发生冲突时先核对其他人的改动。
 
 ```bash
-node native/bin/ego-header.mjs spaces
-node native/bin/ego-header.mjs get --space "结算联调"
+egoh spaces --brief --json
+egoh get --instance 12345 --space 56789
+egoh set --instance 12345 --space 56789 --rev 8 x-use-ppe=1 x-tt-env=ppe_settle_fix
+egoh get --instance 12345 --space 56789
 
-# 设置白名单请求头，显式指定页面和接口域名
-node native/bin/ego-header.mjs set --space "结算联调" x-use-ppe=1 x-tt-env=ppe_settle_fix \
-  --domain finance.example.test --domain api.example.test
-
-# 暂停和恢复，保留当前组、输入、单行勾选及 Filter
-node native/bin/ego-header.mjs pause --space "结算联调"
-node native/bin/ego-header.mjs resume --space "结算联调"
-
-# 检查新标签的规则后访问页面，读取脱敏站点摘要
-node native/bin/ego-header.mjs open --space "结算联调" https://finance.example.test/settlement --active
-node native/bin/ego-header.mjs site --space "结算联调"
-
-# 撤销最近一次 Agent 修改
-node native/bin/ego-header.mjs undo --space "结算联调"
-
-# 其他操作示例，按需单独使用
-node native/bin/ego-header.mjs use --space "结算联调" "回归组"
-node native/bin/ego-header.mjs apply-file --space "结算联调" ./egoheader.json
-node native/bin/ego-header.mjs get --instance 12345 --space 56789
+# 以下按需单独使用，窗口别名必须唯一
+egoh pause --space "结算联调"
+egoh resume --space "结算联调"
+egoh use --space "结算联调" "回归组"
+egoh open --space "结算联调" https://finance.example.test/settlement --active
+egoh site --space "结算联调"
+egoh undo --space "结算联调" --ref UNDO_ID
+egoh apply-file --space "结算联调" ./egoheader.json
 ```
 
 `spaces` 会列出 `[PID/windowId]`。`apply-file` 要求文件只含一组可完整应用的规则。**`use off` 会解除当前绑定。** 临时停用请用 `pause`，或在弹窗取消勾选「启用 Header」。`use` 切组会保留此窗口各组的临时修改和暂停状态，传入「默认组」可切回。
 
 - `set` 一次可改多个头。同名多行时会修改最后一条勾选的行，全部未勾选时会启用最后一条。`unset` 删除全部同名行，包含未勾选的备选值。
 - 已有配置时，省略域名会保留原 Filter。首次由 Agent 配置时默认限当前网页域名。没有可识别的网页或规则状态是 `pending` 时，请核对 Filter 和勾选项，按需显式传入 `--domain` 或 `domains`。
+
+### 和 Ego Lite 一起联调
+
+用户平时打开的窗口直接使用 `--instance` 和 `--space`。仅当 Agent 已通过 `ego-browser` 控制某个 Task Space 时，才使用 `--ego-space`。例如 Agent 拿到 `task.spaceId = 7`，可以先核对对应窗口。
+
+```bash
+egoh resolve --ego-space 7
+egoh get --ego-space 7
+# 假设上一步返回 revision 为 8
+egoh set --ego-space 7 --rev 8 x-use-ppe=1 x-tt-env=ppe_example
+egoh get --ego-space 7
+```
+
+Task Space 编号和扩展窗口 ID 是两套编号。CLI 通过该任务中的标签查询窗口 ID，再和 Ego Lite 桥接的授权列表核对。它不会接管窗口、读取页面内容或自动授权。多个 Ego Lite 实例需指定 `--instance`。未授权时，在扩展 Agent 页核对窗口后手动授权。规则安装后可让 `ego-browser` 在同一任务中刷新页面并检查实际请求。
+
+### 可选的 MCP 接入
+
+在 Agent 页点「复制 MCP 配置」或执行 `egoh mcp-config`，按客户端要求添加 `ego-header` 这个 stdio 服务。仅需注册 Native Host 时仍可用 `pnpm run install:native`。
+
+先用 `ego_header_spaces` 的 `brief: true` 查窗口，未授权的窗口只计入总数。随后把同一条记录的 `instancePid` 和 `windowId`（转为字符串，传入 `space`）交给 `ego_header_get` 或 `ego_header_set`，写入时用 `expectedRev` 传回读到的 `revision`。同名会拒绝操作，重连后重新获取实例号。
 
 <details>
 <summary>全部 9 个 MCP 工具与参数</summary>

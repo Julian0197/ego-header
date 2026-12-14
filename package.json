@@ -12,9 +12,10 @@
     "dev": "vite build --watch",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run && node --test tests/native-bridge.test.mjs",
+    "test": "vitest run && node --test tests/*.test.mjs",
     "test:unit": "vitest run",
-    "test:native": "node --test tests/native-bridge.test.mjs",
+    "test:native": "node --test tests/*.test.mjs",
+    "setup": "node native/bin/ego-header.mjs setup",
     "install:native": "node native/install-host.mjs",
     "check": "pnpm run typecheck && pnpm run test && pnpm run build"
   },

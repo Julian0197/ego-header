@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
-import { getHostsDir } from './host.mjs'
+import { browserName, getHostsDir } from './host.mjs'
 import { attachJsonLineReader, writeJsonLine } from './protocol.mjs'
 
 function querySocket(socketPath, payload, timeoutMs = 15_000) {
@@ -69,7 +69,7 @@ async function listInstance(host, actor) {
     ...result.data,
     instancePid: host.meta.pid,
     browser: host.meta.browser,
-    browserName: host.meta.browserName ?? null,
+    browserName: 'browserName' in host.meta ? host.meta.browserName : browserName(host.meta.pid),
   }
 }
 
@@ -155,4 +155,26 @@ export async function sendBridgeCommand(cmd, params = {}, options = {}) {
   const err = new Error(lastRes?.error || '执行命令失败')
   err.code = lastRes?.code || 'COMMAND_FAILED'
   throw err
+}
+
+export function briefSpaces(data) {
+  return {
+    instances: (data.instances ?? [data]).map((i) => ({
+      instancePid: i.instancePid,
+      browserName: i.browserName,
+      totalOpenSpaces: i.totalOpenSpaces,
+      authorizedSpaces: i.authorizedSpaces.map((s) => ({
+        windowId: s.windowId,
+        alias: s.alias,
+        focused: s.focused,
+        group: s.group ?? s.shortName,
+        revision: s.revision,
+        paused: s.paused,
+        ruleInstalled: s.ruleInstalled,
+        tabCount: s.tabCount,
+        coveredTabCount: s.coveredTabCount,
+        checkedHeaders: (s.headers ?? []).filter((h) => h.enabled).map((h) => h.name),
+      })),
+    })),
+  }
 }

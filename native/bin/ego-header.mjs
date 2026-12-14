@@ -154,7 +154,7 @@ async function runCli([cmd, ...args]) {
           )
         }
       }
-      if (!data.authorizedSpaces.length) console.log('请在「全部 Space」中为目标窗口开启「允许 Agent」。')
+      if (!data.authorizedSpaces.length) console.log('请在管理页总览中为目标窗口开启「允许 Agent」。')
       return
     }
     case 'get':

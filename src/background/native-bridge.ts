@@ -184,7 +184,7 @@ export class NativeBridgeController {
     const authorized = spaces.filter((s) => allowedWindowIds.includes(s.windowId))
 
     if (authorized.length === 0) {
-      const e = new Error('尚未授权任何 Space 给 Agent，请在「全部 Space」中为目标窗口开启「允许 Agent」')
+      const e = new Error('尚未授权任何 Space 给 Agent，请在管理页总览中为目标窗口开启「允许 Agent」')
       ;(e as { code?: string }).code = 'NEEDS_USER_GRANT'
       throw e
     }
@@ -206,7 +206,7 @@ export class NativeBridgeController {
       throw Object.assign(new Error('Space 名称不唯一，请使用 windowId'), { code: 'AMBIGUOUS_SPACE' })
     if (matches.length === 1) return matches[0]
 
-    throw Object.assign(new Error('目标 Space 未授权或已关闭，请在「全部 Space」中核对'), {
+    throw Object.assign(new Error('目标 Space 未授权或已关闭，请在管理页总览中核对'), {
       code: 'NEEDS_USER_GRANT',
     })
   }
@@ -232,7 +232,7 @@ export class NativeBridgeController {
   private async runCommand(env: NativeCommandEnvelope): Promise<unknown> {
     const policy = await getAgentPolicy()
     if (!policy.enabled) {
-      const e = new Error('Agent 访问已关闭，请在「全部 Space」中为目标窗口开启「允许 Agent」')
+      const e = new Error('Agent 访问已关闭，请在管理页总览中为目标窗口开启「允许 Agent」')
       ;(e as { code?: string }).code = 'AGENT_DISABLED'
       throw e
     }

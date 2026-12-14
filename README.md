@@ -59,9 +59,15 @@ x-tt-env: ppe_settle_a
 
 ## 过滤请求
 
-点弹窗里的 **Filter** 可以限定网站和请求。点右上角 **↗** 打开管理页，可以同时查看各窗口使用的组，或在请求头左侧切换 `SET`（设置）和 `DEL`（移除）。
+点弹窗里的 **Filter** 可以限定网站和请求。点 **Headers → ↗** 进入总览，查看当前浏览器的所有窗口、使用的组、Header 名称和生效状态。划线表示该行未勾选。总览不显示具体值。展开左侧已保存的组，可以预览其中的 Header 名称。
 
-![管理页中的三个 Space、两组 Header 和展开的 Filter](docs/images/dashboard-headers.png)
+管理页会在连接本机助手后识别浏览器。Ego Lite 显示「全部 Space」，Chrome 显示「全部窗口」。也可以在左下角手动切换称呼，选择会保存在当前浏览器。
+
+![Space 总览中的四个窗口和各自的 Header](docs/images/dashboard-overview.png)
+
+点窗口名称进入编辑页。在请求头左侧切换 `SET`（设置）和 `DEL`（移除），或在左侧选择已保存的组。点左侧「全部 Space」或「全部窗口」返回总览。
+
+![在选中的 Space 编辑 Header、暂停或切换组](docs/images/dashboard-headers.png)
 
 - **只发给指定网站**　输入域名后回车，或点「嗅探当前页域名」选择。页面与接口使用不同域名时，把需要的域名都加上。
 - **只匹配部分接口**　例如添加「包含 → URL 通配符 → `*/api/*`」和「包含 → 请求方法 → POST」。两者同时满足才命中。相同类型的包含条件满足任意一个即可，排除条件优先。
@@ -119,16 +125,18 @@ pnpm run setup
 ```
 
 1. 脚本为当前用户注册 Native Host，安装 `~/.local/bin/ego-header` 和短命令 `egoh`，将仓库中的 Skill 链接到 `~/.agents/skills/ego-header` 和 `~/.claude/skills/ego-header`。保留这个仓库和分支，命令及 Skill 会直接使用这里的代码。脚本不会改 MCP 配置、重载扩展或授权窗口。
-2. 在扩展中点 **↗ → Agent**，打开「允许本次会话连接 Agent」。看到「桥接已连接」后，勾选要交给 Agent 操作的 Space，核对白名单。两个浏览器需分别授权。
+2. 点 **Headers → ↗**，在总览中为目标窗口打开「允许 Agent」。第一个授权会自动连接本机助手，最后一个授权撤回后自动断开。两个浏览器需分别授权。
 3. 运行 `egoh doctor` 检查安装和连接，运行 `egoh spaces --brief --json` 查看已授权窗口。新开 Codex 或 Claude Code 会话后可直接说下面的示例。如果命令找不到，检查 `~/.local/bin` 是否在 PATH 中，或用 `~/.local/bin/egoh doctor`。
 
 `setup` 可以重复执行。第一次尚未连接浏览器也能安装成功。`doctor --json` 的 `installed` 表示本机安装检查通过，`ready` 另要求至少一个窗口在线且已授权。旧版连接不一定支持新命令，缺少组信息时会提示。升级 Node 后在同一仓库重跑安装，出现同名文件冲突时先核对路径。
 
-![Agent 页的连接开关、Space 授权和 Header 白名单](docs/images/dashboard-agent.png)
+如需让 Agent 操作 `x-fe-env` 等自定义头，展开「Agent 可读写的请求头」。这里会汇总当前配置、窗口保留的其他组和已保存组中的非敏感请求头。勾选只改变 Agent 读写权限，适用于本浏览器配置下的全部已授权窗口。
+
+![在总览中给资金窗口授权，展开可读写的请求头](docs/images/dashboard-agent.png)
 
 ### 可以这样和 Agent 说
 
-在弹窗用铅笔给常用窗口命名，例如「资金」。在管理页选中已授权的窗口，点 **Agent → 复制给 Agent**，粘贴到对话里就能检查这个窗口。复制内容只含本次连接和窗口的编号及只读指令。未命名的窗口沿用界面的 `Space <ID>`。
+在弹窗用铅笔给常用窗口命名，例如「资金」。授权后直接在对话中指定浏览器和窗口名称。未命名时可以直接指定窗口 ID。
 
 > 用 EgoHeader 简要列出两个浏览器里已授权的 Space 和当前组。只列勾选的头名、是否暂停和规则覆盖的标签数，不要显示值。
 
@@ -181,11 +189,11 @@ egoh set --ego-space 7 --rev 8 x-use-ppe=1 x-tt-env=ppe_example
 egoh get --ego-space 7
 ```
 
-Task Space 编号和扩展窗口 ID 是两套编号。CLI 通过该任务中的标签查询窗口 ID，再和 Ego Lite 桥接的授权列表核对。它不会接管窗口、读取页面内容或自动授权。多个 Ego Lite 实例需指定 `--instance`。未授权时，在扩展 Agent 页核对窗口后手动授权。规则安装后可让 `ego-browser` 在同一任务中刷新页面并检查实际请求。
+Task Space 编号和扩展窗口 ID 是两套编号。CLI 通过该任务中的标签查询窗口 ID，再和 Ego Lite 桥接的授权列表核对。它不会接管窗口、读取页面内容或自动授权。多个 Ego Lite 实例需指定 `--instance`。未授权时，在总览中核对窗口后手动授权。规则安装后可让 `ego-browser` 在同一任务中刷新页面并检查实际请求。
 
 ### 可选的 MCP 接入
 
-在 Agent 页点「复制 MCP 配置」或执行 `egoh mcp-config`，按客户端要求添加 `ego-header` 这个 stdio 服务。仅需注册 Native Host 时仍可用 `pnpm run install:native`。
+执行 `egoh mcp-config`，按客户端要求添加 `ego-header` 这个 stdio 服务。仅需注册 Native Host 时仍可用 `pnpm run install:native`。
 
 先用 `ego_header_spaces` 的 `brief: true` 查窗口，未授权的窗口只计入总数。随后把同一条记录的 `instancePid` 和 `windowId`（转为字符串，传入 `space`）交给 `ego_header_get` 或 `ego_header_set`，写入时用 `expectedRev` 传回读到的 `revision`。同名会拒绝操作，重连后重新获取实例号。
 
@@ -210,9 +218,9 @@ Task Space 编号和扩展窗口 ID 是两套编号。CLI 通过该任务中的�
 
 ### 权限和记录
 
-- 桥接开关和窗口授权只在本次会话有效。Agent 只能修改授权窗口中的白名单非敏感请求头，不能更改响应头、CSP 或其他受保护规则的作用范围。
+- 窗口授权只在本次会话有效，请求头权限会保留。Agent 只能修改授权窗口中的白名单非敏感请求头，不能更改响应头、CSP 或其他受保护规则的作用范围。
 - 默认白名单为 `x-use-ppe`、`x-tt-env`、`x-tt-stress`、`x-canary` 和 `x-traffic-env`。`Cookie`、`Authorization` 等敏感头的值会被隐藏。白名单内的值对 Agent 可见，请勿在其中放置凭据。
-- 多人或多个客户端同时修改时，先读取 `revision`，再用 CLI 的 `--rev` 或 MCP 的 `expectedRev` 校验版本。Agent 页有记录时可展开「最近操作」查看最近 20 条。
+- 多人或多个客户端同时修改时，先读取 `revision`，再用 CLI 的 `--rev` 或 MCP 的 `expectedRev` 校验版本。总览底部会按需显示最近 20 条 Agent 操作，可撤销的最新变更旁会有「撤销」按钮。
 
 ## 排查问题
 

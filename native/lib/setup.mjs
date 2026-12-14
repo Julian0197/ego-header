@@ -141,5 +141,5 @@ export function printDoctor(report) {
   if (report.instances.some((i) => i.legacy))
     console.log('部分连接未报告组信息或旧版桥接，旧扩展可能不支持暂停。升级前请保留当前配置。')
   if (report.bridgeError) console.log('桥接不可用', report.bridgeError)
-  if (!report.ready) console.log('请核对安装结果，在浏览器加载扩展，并在「全部 Space」中为目标窗口开启「允许 Agent」。')
+  if (!report.ready) console.log('请核对安装结果，在浏览器加载扩展，并在管理页总览中为目标窗口开启「允许 Agent」。')
 }

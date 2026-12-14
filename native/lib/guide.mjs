@@ -17,12 +17,12 @@ export function guide() {
   egoh use --instance PID --space WINDOW_ID --rev REV "回归组"
   egoh undo --instance PID --space WINDOW_ID --rev REV --ref UNDO_ID
 
-先核对目标实例的 allowedHeaders。遇到未授权的请求头，提示用户在「全部 Space → Agent 可读写的请求头」核对。选择会影响所有已授权窗口，不能代替用户勾选。切组、暂停和修改 Filter 也不能影响受保护的规则。
+先核对目标实例的 allowedHeaders。遇到未授权的请求头，提示用户在管理页总览的「Agent 可读写的请求头」核对。选择会影响所有已授权窗口，不能代替用户勾选。切组、暂停和修改 Filter 也不能影响受保护的规则。
 set 可批量修改指定的白名单头，保留其余配置。省略 --domain 保留已有 Filter，首次配置默认限当前网页域名。仅在用户要求时传入一个或多个 --domain。暂停保留输入，use off 解除绑定，unset 删除所有同名行。旧扩展未支持 pause 时请提示升级，不能改用 off。
 installed 表示浏览器已安装规则。pending 或覆盖为 0 时先检查 Filter、勾选与暂停状态。只有网络或服务端证据才能确认实际分流。
 
 Ego Lite 网页联调
-- 按 ego-browser 的本机指南操作。仅对本任务已控制的 Task Space 使用 egoh resolve --ego-space TASK_ID，传 task.spaceId。无需接管其他窗口。未授权时请用户在管理页「全部 Space」打开目标窗口的「允许 Agent」。
+- 按 ego-browser 的本机指南操作。仅对本任务已控制的 Task Space 使用 egoh resolve --ego-space TASK_ID，传 task.spaceId。无需接管其他窗口。未授权时请用户在管理页总览（「全部 Space」或「全部窗口」）打开目标窗口的「允许 Agent」。
 - 连续多步操作同一任务时，建议先运行一次 egoh resolve --ego-space TASK_ID 拿到 instancePid、windowId 和 revision，后续改用 --instance PID --space WINDOW_ID --rev REV，更快且避免省略 --rev 覆盖并发修改。
 - 单步操作也可用 --ego-space TASK_ID 代替 --space，但仍应显式传入上一步读到的 --rev（CLI 自动带入的 revision 仅防单条命令内竞态）。多个 Ego Lite 实例要同时指定 --instance PID。不能把 task.spaceId 当成窗口 ID，不能用网址或标题猜测。
 - 规则安装后，让 ego-browser 在同一 Task Space 的已有 Page 上导航或刷新，按需验证目标请求。仅需新开页面时可用 egoh open --instance PID --space WINDOW_ID URL，先校验首个请求的规则。

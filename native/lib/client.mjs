@@ -163,11 +163,11 @@ async function resolveSpace(hosts, actor, space, instancePid, cmd) {
   if (!matches.length) {
     const activeEntries = listed.map((x) => x.data).filter(Boolean)
     if (activeEntries.length > 0 && activeEntries.every((d) => d.agentDisabled)) {
-      throw Object.assign(new Error('Agent 访问已关闭，请在「全部 Space」中为目标窗口开启「允许 Agent」'), {
+      throw Object.assign(new Error('Agent 访问已关闭，请在管理页总览中为目标窗口开启「允许 Agent」'), {
         code: 'AGENT_DISABLED',
       })
     }
-    throw Object.assign(new Error('未找到已授权的目标 Space，请在「全部 Space」中为目标窗口开启「允许 Agent」'), {
+    throw Object.assign(new Error('未找到已授权的目标 Space，请在管理页总览中为目标窗口开启「允许 Agent」'), {
       code: 'NEEDS_USER_GRANT',
     })
   }
@@ -189,7 +189,7 @@ export async function sendBridgeCommand(cmd, params = {}, options = {}) {
     const err = new Error(
       '未检测到在线的 EgoHeader 扩展桥接。请确认：\n' +
         '1. Ego Lite / Chrome 已打开且已加载 EgoHeader 扩展；\n' +
-        '2. 已在「全部 Space」中为目标窗口开启「允许 Agent」；\n' +
+        '2. 已在管理页总览中为目标窗口开启「允许 Agent」；\n' +
         '3. 已运行 `ego-header install-host` 注册本机助手。'
     )
     err.code = 'BRIDGE_OFFLINE'

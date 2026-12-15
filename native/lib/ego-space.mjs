@@ -65,15 +65,23 @@ export async function resolveEgoSpace(rawId, instancePid) {
   if (candidates.length > 1)
     throw Object.assign(new Error('多个 Ego Lite 实例，请同时指定 --instance'), { code: 'AMBIGUOUS_SPACE' })
   const host = candidates[0]
-  if (host?.agentDisabled)
-    throw Object.assign(new Error('Ego Lite 中的 EgoHeader 未启用 Agent 访问，请在管理页总览中为目标窗口开启「允许 Agent」'), {
+  if (!host)
+    throw Object.assign(
+      new Error(
+        '未检测到 Ego Lite 中的 EgoHeader 桥接在线。请确认 Ego Lite 已加载或重载 EgoHeader 扩展，并已运行 pnpm run setup（可用 egoh doctor 排查）。'
+      ),
+      { code: 'EGO_BRIDGE_OFFLINE' }
+    )
+  if (host.agentDisabled)
+    throw Object.assign(new Error('Ego Lite 中的 EgoHeader 未启用 Agent 访问，请在管理页总览中开启「允许 Agent」'), {
       code: 'AGENT_DISABLED',
     })
-  const target = host?.authorizedSpaces.find((s) => s.windowId === windowId)
+  const target = host.authorizedSpaces.find((s) => s.windowId === windowId)
   if (!target)
-    throw Object.assign(new Error(`未找到已授权的 Ego Lite 窗口 ${windowId}，请核对实例并在管理页总览中手动授权。`), {
-      code: 'NEEDS_USER_GRANT',
-    })
+    throw Object.assign(
+      new Error(`Ego Lite 窗口 ${windowId} 当前已被锁定或不可用，请在 EgoHeader 弹窗点击右上角 🤖 解锁后重试。`),
+      { code: 'NEEDS_USER_GRANT' }
+    )
   const result = { taskSpaceId, instancePid: host.instancePid, ...target }
   const matchedLiveHost = liveHosts.find((h) => h.meta?.pid === host.instancePid)
   if (matchedLiveHost) {

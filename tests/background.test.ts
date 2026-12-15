@@ -128,7 +128,7 @@ beforeEach(async () => {
   vi.resetModules()
   const { scheduleSync } = await import('../src/background/index')
   await snapshot()
-  await saveAgentPolicy({ enabled: true, allowedWindowIds: [1] })
+  await saveAgentPolicy({ enabled: true, allowAllWindows: true, blockedWindowIds: [] })
   const initial = await snapshot()
   // Mirror the live service worker's storage-backed window lookup.
   bridge = new NativeBridgeController({
@@ -193,14 +193,18 @@ it('only undoes the latest agent edit with current grants', async () => {
   await saveAgentPolicy({ allowedHeaders: ['x-tt-env'] })
   await expect(agent('undo')).rejects.toThrow()
 })
-it('grants expire on close and on session reset, including legacy grants', async () => {
-  await chrome.storage.local.set({ [STORAGE_KEYS.AGENT_POLICY]: { enabled: true, allowedWindowIds: [1, 2] } })
+it('defaults to all open windows enabled, migrates legacy policy, and clears stale locks on close and session reset', async () => {
+  await chrome.storage.local.set({ [STORAGE_KEYS.AGENT_POLICY]: { enabled: false, allowedWindowIds: [1] } })
+  await chrome.storage.session.clear()
+  expect(await getAgentPolicy()).toMatchObject({ enabled: true, allowAllWindows: true, blockedWindowIds: [] })
+  await request({ type: 'SET_SPACE_ACCESS', windowId: 1, allowed: false })
+  expect((await getAgentPolicy()).blockedWindowIds).toEqual([1])
   tabs.shift()
   await snapshot()
-  expect((await getAgentPolicy()).allowedWindowIds).toEqual([])
-  await saveAgentPolicy({ enabled: true, allowedWindowIds: [2] })
+  expect((await getAgentPolicy()).blockedWindowIds).toEqual([])
+  await request({ type: 'SET_SPACE_ACCESS', windowId: 2, allowed: false })
   await chrome.storage.session.clear()
-  expect(await getAgentPolicy()).toMatchObject({ allowedWindowIds: [], enabled: false })
+  expect(await getAgentPolicy()).toMatchObject({ enabled: true, allowAllWindows: true, blockedWindowIds: [] })
 })
 it('serializes read-modify-write across windows and undo stacks', async () => {
   await Promise.all([patch(1, { paused: true }), patch(2, { paused: true })])
@@ -310,15 +314,16 @@ it('keeps serial revisions across off and denies a stale undo', async () => {
   await expect(agent('undo', { undoId: off.undoId })).rejects.toThrow()
 })
 
-it('keeps custom window names when unbinding and never activates headers by renaming', async () => {
+it('keeps custom window names when unbinding and respects per-window locks', async () => {
   const named = await request({ type: 'RENAME_SPACE', windowId: 1, name: '结算联调' })
   expect(named.spaces[0].name).toBe('结算联调')
   expect(named.spaces[0].binding).toBeNull()
+  await request({ type: 'SET_SPACE_ACCESS', windowId: 2, allowed: false })
   await expect(agent('spaces.list')).resolves.toMatchObject({ authorizedSpaces: [{ windowId: 1, alias: '结算联调' }] })
   await expect(agent('headers.get', { space: '结算联调' })).resolves.toMatchObject({ windowId: 1, alias: '结算联调' })
   await expect(request({ type: 'RENAME_SPACE', windowId: 2, name: '结算联调' })).rejects.toThrow(/已在其他窗口/)
-  await request({ type: 'RENAME_SPACE', windowId: 2, name: '未授权' })
-  await expect(agent('headers.get', { space: '未授权' })).rejects.toThrow(/未授权/)
+  await request({ type: 'RENAME_SPACE', windowId: 2, name: '已锁定' })
+  await expect(agent('headers.get', { space: '已锁定' })).rejects.toMatchObject({ code: 'NEEDS_USER_GRANT' })
   await patch(1, { filter: filter('a.test'), headers: [header('x-tt-env')] })
   await request({ type: 'UNBIND_SPACE', windowId: 1 })
   expect((await snapshot()).spaces[0].name).toBe('结算联调')
@@ -626,8 +631,9 @@ it('retries a failed badge and catches a missed tab move on the next read', asyn
   expect(badge).toHaveBeenLastCalledWith({ tabId: 22, text: 'CUST' })
 })
 
-it('uses the same ID and group as the UI without listing samples or private windows', async () => {
+it('uses the same ID and group as the UI without listing samples or locked windows', async () => {
   await request({ type: 'RENAME_SPACE', windowId: 2, name: 'private' })
+  await request({ type: 'SET_SPACE_ACCESS', windowId: 2, allowed: false })
   const list = await agent('spaces.list')
   expect(list).toMatchObject({
     totalOpenSpaces: 2,
@@ -716,7 +722,7 @@ it('keeps Space drafts in both directions when the agent switches groups', async
   expect(rules).toHaveLength(0)
 })
 
-it('enables only the selected Space, preserves other live grants and disconnects on last revoke', async () => {
+it('allows all open Spaces by default and supports locking/unlocking individual Spaces', async () => {
   const disconnect = vi.fn()
   const connectNative = vi.fn(() => ({
     disconnect,
@@ -725,18 +731,17 @@ it('enables only the selected Space, preserves other live grants and disconnects
     onDisconnect: { addListener: vi.fn() },
   }))
   Object.assign(chrome.runtime, { connectNative })
-  await saveAgentPolicy({ enabled: false, allowedWindowIds: [1], allowedHeaders: ['x-a'] })
+  await saveAgentPolicy({ enabled: true, allowAllWindows: true, blockedWindowIds: [], allowedHeaders: ['x-a'] })
   const access = (windowId: number, allowed: boolean) => request({ type: 'SET_SPACE_ACCESS', windowId, allowed })
-  const initial = await access(2, true)
-  expect(initial.agentPolicy).toMatchObject({ enabled: true, allowedWindowIds: [2], allowedHeaders: ['x-a'] })
-  expect(initial.spaces.map((s) => s.agentAllowed)).toEqual([false, true])
-  await Promise.all([access(1, true), access(2, false)])
-  expect((await getAgentPolicy()).allowedWindowIds).toEqual([1])
+  const initial = await snapshot()
+  expect(initial.spaces.map((s) => s.agentAllowed)).toEqual([true, true])
+  const locked = await access(2, false)
+  expect(locked.agentPolicy).toMatchObject({ enabled: true, blockedWindowIds: [2], allowedHeaders: ['x-a'] })
+  expect(locked.spaces.map((s) => s.agentAllowed)).toEqual([true, false])
+  const unlocked = await access(2, true)
+  expect(unlocked.agentPolicy.blockedWindowIds).toEqual([])
+  expect(unlocked.spaces.map((s) => s.agentAllowed)).toEqual([true, true])
   expect(disconnect).not.toHaveBeenCalled()
-  await access(1, false)
-  expect(await getAgentPolicy()).toMatchObject({ enabled: false, allowedWindowIds: [] })
-  expect(disconnect).toHaveBeenCalledOnce()
-  expect(connectNative).toHaveBeenCalledOnce()
 })
 
 it('keeps custom headers opt-in and blocks sensitive names and malformed input', async () => {
@@ -748,7 +753,7 @@ it('keeps custom headers opt-in and blocks sensitive names and malformed input',
   await Promise.all([allow(' X-FE-Env '), allow('x-tt-env')])
   expect(await getAgentPolicy()).toMatchObject({
     enabled: true,
-    allowedWindowIds: [1],
+    allowAllWindows: true,
     allowedHeaders: ['x-fe-env', 'x-tt-env'],
   })
   await agent('headers.set', { headers: [header('x-fe-env')] })
@@ -758,7 +763,7 @@ it('keeps custom headers opt-in and blocks sensitive names and malformed input',
   expect((await getAgentPolicy()).allowedHeaders).toEqual(['x-tt-env'])
 })
 
-it('disconnects when the last authorized Space closes and omits host details from UI snapshots', async () => {
+it('keeps bridge connected in default-open mode when a Space closes and omits host details from UI snapshots', async () => {
   const disconnect = vi.fn()
   let receive!: (msg: unknown) => void
   Object.assign(chrome.runtime, {
@@ -773,14 +778,14 @@ it('disconnects when the last authorized Space closes and omits host details fro
       onDisconnect: { addListener: vi.fn() },
     }),
   })
-  await request({ type: 'SET_SPACE_ACCESS', windowId: 1, allowed: true })
+  await request({ type: 'RECONNECT_BRIDGE' })
   receive({ type: 'hello_ack', pid: 777, mcpConfig: { secret: 'not-for-the-dashboard' } })
   expect((await snapshot()).bridgeStatus).toEqual({ connected: true, failed: false })
   tabs.shift()
   const next = await snapshot()
-  expect(next.agentPolicy).toMatchObject({ enabled: false, allowedWindowIds: [] })
-  expect(next.bridgeStatus.connected).toBe(false)
-  expect(disconnect).toHaveBeenCalledOnce()
+  expect(next.agentPolicy).toMatchObject({ enabled: true, allowAllWindows: true, blockedWindowIds: [] })
+  expect(next.bridgeStatus.connected).toBe(true)
+  expect(disconnect).not.toHaveBeenCalled()
 })
 
 it('preserves manual undo without adding a manual switch to Agent activity', async () => {
@@ -836,4 +841,27 @@ it('explains Space rules locally and redacts non-allowlisted request headers and
   }
   expect(miss.matched).toBe(false)
   expect(miss.reasons[0]).toContain('other.test')
+})
+
+it('allows Agent to rename a Space and save allowlisted headers as a named group without leaking protected headers', async () => {
+  const renamed = await agent('space.rename', { name: '1215 工作台修复' })
+  expect(renamed).toMatchObject({ windowId: 1, alias: '1215 工作台修复' })
+  expect((await snapshot()).spaces[0].name).toBe('1215 工作台修复')
+
+  await patch(1, {
+    headers: [header('x-use-ppe', '1'), header('x-tt-env', 'ppe_1215'), header('Authorization', 'Bearer SECRET')],
+    filter: filter('a.test'),
+  })
+  const saved = (await agent('groups.save', { name: '1215 工作台修复' })) as {
+    group: string
+    presetId: string
+    savedHeaders: string[]
+  }
+  expect(saved.group).toBe('1215 工作台修复')
+  expect(saved.savedHeaders).toEqual(['x-use-ppe', 'x-tt-env'])
+  const snap = await snapshot()
+  const createdGroup = snap.presets.find((p) => p.id === saved.presetId)!
+  expect(createdGroup.headers.map((h) => h.name)).toEqual(['x-use-ppe', 'x-tt-env'])
+  expect(JSON.stringify(createdGroup)).not.toContain('SECRET')
+  expect(snap.spaces[0].binding?.presetId).toBe(saved.presetId)
 })

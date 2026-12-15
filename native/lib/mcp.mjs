@@ -107,6 +107,33 @@ const TOOLS = [
     },
   },
   {
+    name: 'ego_header_rename',
+    description: '为目标 Space 设置清晰别名（便于用户在 EgoHeader 中快速识别和复验）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        space: { type: 'string', description: '目标 Space 别名或 windowId（必填）' },
+        name: { type: 'string', description: '新的 Space 名称（不能为纯数字，最多 36 字）' },
+        expectedRev: { type: 'integer', minimum: 0, description: '可选：校验当前配置版本' },
+      },
+      required: ['space', 'name'],
+    },
+  },
+  {
+    name: 'ego_header_save_group',
+    description: '将目标 Space 当前的白名单非敏感 Header 和 Filter 保存为可复用的命名分组，便于用户随时切换复验。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        space: { type: 'string', description: '目标 Space 别名或 windowId（必填）' },
+        name: { type: 'string', description: '分组名称（最多 36 字，不能为「默认组」）' },
+        color: { type: 'string', description: '可选：十六进制颜色，如 #0284c7' },
+        expectedRev: { type: 'integer', minimum: 0, description: '可选：校验当前配置版本后再保存' },
+      },
+      required: ['space', 'name'],
+    },
+  },
+  {
     name: 'ego_header_open',
     description:
       '在指定 Space 中先安装并校验该 Space 的 DNR 规则，再受控打开目标 HTTP(S) URL，未命中主文档规则时中止导航。',
@@ -242,6 +269,16 @@ export async function handleMcpRequest(req, options = {}) {
             headers: (args.names || []).map((n) => ({ name: n })),
             expectedRev,
           },
+          callOpts
+        )
+        break
+      case 'ego_header_rename':
+        data = await sendBridgeCommand('space.rename', { space, name: args.name, expectedRev }, callOpts)
+        break
+      case 'ego_header_save_group':
+        data = await sendBridgeCommand(
+          'groups.save',
+          { space, name: args.name, color: args.color, expectedRev },
           callOpts
         )
         break

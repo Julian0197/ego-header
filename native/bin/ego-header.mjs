@@ -44,6 +44,8 @@ Usage (可用 --instance <PID> 指定实例，写操作必须指定 --space 或 
   ego-header pause|resume [--space <id|alias>]            暂停或恢复，保留输入与勾选
   ego-header set [--space <id|alias>] key=val [...]       设置一个或多个白名单 Header
   ego-header unset [--space <id|alias>] key [...]         移除一个或多个白名单 Header
+  ego-header rename [--space <id|alias>] <name>           为目标 Space 命名（便于人类识别与复验）
+  ego-header save-group [--space <id|alias>] <name>       将当前 Space 的白名单 Header 保存为命名分组
   ego-header apply-file [--space <id|alias>] <file.json>  从声明式 JSON 文件应用配置
   ego-header open [--space <id|alias>] <url> [--active]   先装规则再受控打开页面
   ego-header undo [--space <id|alias>] [--ref <undoId>]   撤销上一次变更
@@ -85,6 +87,8 @@ async function runCli([cmd, ...args]) {
     use: { ...change, preset: string },
     set: { ...change, domain: { ...string, multiple: true } },
     unset: change,
+    rename: { ...change, name: string },
+    'save-group': { ...change, name: string, color: string },
     'apply-file': change,
     open: { ...change, url: string, active: boolean },
     undo: { ...change, ref: string },
@@ -105,7 +109,7 @@ async function runCli([cmd, ...args]) {
   const rawSpace = v['ego-space']
   if (rawSpace !== undefined && v.space !== undefined) throw new Error('--space 和 --ego-space 只能选一个')
   if (v.space !== undefined && !v.space.trim()) throw new Error('--space 不能为空')
-  if (!['set', 'unset', 'use', 'open', 'apply-file', 'explain'].includes(cmd) && items.length)
+  if (!['set', 'unset', 'use', 'open', 'apply-file', 'explain', 'rename', 'save-group'].includes(cmd) && items.length)
     throw new Error(`${cmd} 不接受额外参数`)
   if (cmd === 'skill') return console.log(guide())
   if (cmd === 'install-host') return print({ ok: true, ...installNativeHost({ extensionId: v['extension-id'] }) })
@@ -191,6 +195,10 @@ async function runCli([cmd, ...args]) {
       if (!items.length) throw new Error('请提供要移除的 Header 名称')
       return print(await send('headers.unset', { space, headers: items.map((name) => ({ name })), expectedRev }))
     }
+    case 'rename':
+      return print(await send('space.rename', { space, name: one(v.name), expectedRev }))
+    case 'save-group':
+      return print(await send('groups.save', { space, name: one(v.name), color: v.color, expectedRev }))
     case 'apply-file': {
       const filePath = one()
       const stat = fs.statSync(filePath)

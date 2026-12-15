@@ -176,7 +176,7 @@ test('fails closed on user-owned tasks, missing grants, unknown browsers, ambigu
   await assert.rejects(pause('--ego-space', '89'), /NEEDS_USER_GRANT/)
   const other = await fakeInstance(t, tmp, 201, 'Ego Lite', [space])
   await assert.rejects(pause('--ego-space', '89'), /AMBIGUOUS_SPACE/)
-  await assert.rejects(pause('--ego-space', '89', '--instance', '100'), /NEEDS_USER_GRANT/)
+  await assert.rejects(pause('--ego-space', '89', '--instance', '100'), /EGO_BRIDGE_OFFLINE/)
   for (const args of [
     ['--ego-space', '89;other'],
     ['--space', ''],
@@ -324,4 +324,20 @@ test('egoh explain forwards url, method, resourceType and tabId to headers.expla
     resourceType: 'xmlhttprequest',
     tabId: 11,
   })
+})
+
+test('egoh rename and save-group forward explicit targets and revisions', async (t) => {
+  const { tmp, cli } = fixture(t)
+  const commands = await fakeInstance(t, tmp, 200, 'Ego Lite', [space])
+  await cli('rename', '--instance', '200', '--space', '42', '--rev', '8', '1215 工作台修复')
+  await cli('save-group', '--instance', '200', '--space', '42', '--rev', '8', '1215 工作台修复', '--color', '#0284c7')
+  await assert.rejects(cli('rename', '无目标'), /MISSING_SPACE/)
+  await assert.rejects(cli('save-group', '无目标'), /MISSING_SPACE/)
+  assert.deepEqual(
+    commands.map((c) => [c.cmd, c.params]),
+    [
+      ['space.rename', { space: 42, name: '1215 工作台修复', expectedRev: 8 }],
+      ['groups.save', { space: 42, name: '1215 工作台修复', color: '#0284c7', expectedRev: 8 }],
+    ]
+  )
 })

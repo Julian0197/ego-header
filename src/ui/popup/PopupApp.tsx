@@ -112,7 +112,7 @@ export function PopupApp() {
         })
       } else {
         setToast({
-          msg: nextAllowed ? `已允许 Agent 操作此${label}（仅本次会话）` : `已撤回 Agent 对此${label}的权限`,
+          msg: nextAllowed ? `已允许 Agent 操作此${label}` : `已锁定此${label}，禁止 Agent 操作`,
           tone: 'info',
         })
       }
@@ -181,8 +181,8 @@ export function PopupApp() {
               }`}
               title={
                 space.agentAllowed
-                  ? `已允许 Agent 操作此${term}（仅本次会话，点击撤回）`
-                  : `允许 Agent 操作此${term}（仅本次会话）`
+                  ? `已允许 Agent 操作此${term}（点击锁定，禁止 Agent 修改）`
+                  : `已锁定此${term}，禁止 Agent 操作（点击恢复允许）`
               }
             >
               <Bot className="h-3.5 w-3.5" />

@@ -1,14 +1,24 @@
 import { isSensitiveHeaderName, validateHeaderRow } from '../shared/compiler'
 import { explainSpaceRequest } from '../shared/explain'
-import { NATIVE_HOST_NAME, makeId } from '../shared/constants'
+import { LANE_COLORS, NATIVE_HOST_NAME, deriveShortName, makeId } from '../shared/constants'
 import { currentGroup, isUserGroup, spaceLabel, switchGroupPatch } from '../shared/groups'
 import { parseImportJson } from '../shared/import-export'
 import { redactSiteSummaryForAgent } from '../shared/storage-utils'
 import type { AgentPolicy, BridgeStatus, SpaceSummary } from '../shared/types'
-import { allowedDomain, allowedHeader } from './policy'
+import { allowedDomain, allowedHeader, isWindowAllowed } from './policy'
 import { controlledOpenUrl, normalizeHttpUrl } from './controlled-open'
 import { readSiteData } from './site-data'
-import { appendAudit, changeSpace, serialize, type SyncRules, getAgentPolicy, getPresets, recordDetectedBrowser } from './state'
+import {
+  appendAudit,
+  changeSpace,
+  serialize,
+  type SyncRules,
+  getAgentPolicy,
+  getPresets,
+  recordDetectedBrowser,
+  renameWindow,
+  savePresetRecord,
+} from './state'
 
 export interface NativeCommandEnvelope {
   id: string
@@ -176,16 +186,17 @@ export class NativeBridgeController {
   }
 
   private async resolveAuthorizedWindow(spaceQuery: unknown, policy: AgentPolicy): Promise<SpaceSummary> {
-    const { allowedWindowIds } = policy
     const q = String(spaceQuery ?? '').trim()
     const id = /^\d+$/.test(q) ? Number(q) : undefined
-    if (id !== undefined && !allowedWindowIds.includes(id))
-      throw Object.assign(new Error('该 Space 未授权给 Agent'), { code: 'NEEDS_USER_GRANT' })
+    if (id !== undefined && !isWindowAllowed(id, policy))
+      throw Object.assign(new Error('该 Space 已被锁定禁止 Agent 操作，请在 EgoHeader 中点击 🤖 解锁'), {
+        code: 'NEEDS_USER_GRANT',
+      })
     const spaces = await this.callbacks.getSpaces(policy, id)
-    const authorized = spaces.filter((s) => allowedWindowIds.includes(s.windowId))
+    const authorized = spaces.filter((s) => isWindowAllowed(s.windowId, policy))
 
     if (authorized.length === 0) {
-      const e = new Error('尚未授权任何 Space 给 Agent，请在管理页总览中为目标窗口开启「允许 Agent」')
+      const e = new Error('当前没有可操作的 Space（可能均被锁定），请在 EgoHeader 中点击 🤖 解锁')
       ;(e as { code?: string }).code = 'NEEDS_USER_GRANT'
       throw e
     }
@@ -245,7 +256,7 @@ export class NativeBridgeController {
       const [spaces, presets] = await Promise.all([this.callbacks.getSpaces(policy), getPresets()])
       const groups = presets.filter(isUserGroup)
       const authorized = spaces
-        .filter((s) => policy.allowedWindowIds.includes(s.windowId))
+        .filter((s) => isWindowAllowed(s.windowId, policy))
         .map((s) => {
           const group = currentGroup(s.binding, groups)
           return {
@@ -528,6 +539,98 @@ export class NativeBridgeController {
         ruleState,
         coveredTabs,
         undoId: undo.id,
+      }
+    }
+
+    if (env.cmd === 'space.rename') {
+      const name = String(p.name ?? '').trim()
+      if (!name) throw Object.assign(new Error('Space 名称不能为空'), { code: 'INVALID_ARGUMENT' })
+      if (/^\d+$/.test(name)) throw Object.assign(new Error('纯数字用于窗口 ID，名称请加上文字'), { code: 'INVALID_ARGUMENT' })
+      if (name.length > 36) throw Object.assign(new Error('Space 名称不能超过 36 个字符'), { code: 'INVALID_ARGUMENT' })
+      await renameWindow(target.windowId, name)
+      await appendAudit({
+        actor,
+        action: 'space.rename',
+        windowId: target.windowId,
+        spaceAlias: name,
+        summary: `重命名窗口为「${name}」`,
+        ok: true,
+      })
+      this.callbacks.notifyUi()
+      return {
+        windowId: target.windowId,
+        alias: name,
+        revision: rev,
+      }
+    }
+
+    if (env.cmd === 'groups.save') {
+      const name = String(p.name ?? '').trim()
+      if (!name || name === '默认组')
+        throw Object.assign(new Error('请提供有效的分组名称（不能为「默认组」）'), { code: 'INVALID_ARGUMENT' })
+      if (name.length > 36) throw Object.assign(new Error('分组名称不能超过 36 个字符'), { code: 'INVALID_ARGUMENT' })
+      if (!current) throw Object.assign(new Error('当前 Space 尚未配置任何 Header，请先使用 set 配置'), { code: 'INVALID_ARGUMENT' })
+      if (current.filter.rules?.some((r) => r.type === 'tab')) {
+        throw Object.assign(new Error('标签过滤仅本次会话有效，无法保存到分组'), { code: 'INVALID_ARGUMENT' })
+      }
+      const safeHeaders = current.headers.filter((h) => allowedHeader(h.name, policy))
+      if (!safeHeaders.length) {
+        throw Object.assign(new Error('当前 Space 没有可保存的白名单非敏感 Header'), { code: 'INVALID_ARGUMENT' })
+      }
+      const presets = await getPresets()
+      const existing = presets.filter(isUserGroup).find((pr) => pr.name.toLowerCase() === name.toLowerCase())
+      if (existing) {
+        const hasProtected =
+          existing.headers.some((h) => !allowedHeader(h.name, policy)) || (existing.responseHeaders?.length ?? 0) > 0
+        if (hasProtected) {
+          throw Object.assign(new Error(`分组「${existing.name}」包含受保护的请求头或响应规则，Agent 不能覆盖`), {
+            code: 'HEADER_NOT_ALLOWED',
+          })
+        }
+      }
+      const color =
+        typeof p.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color.trim())
+          ? p.color.trim()
+          : (existing?.color ?? current.color ?? LANE_COLORS[0].hex)
+      const shortName = existing?.shortName ?? deriveShortName(name)
+      const presetId = existing?.id ?? makeId('preset')
+      await savePresetRecord({
+        id: presetId,
+        name,
+        shortName,
+        color,
+        headers: safeHeaders.map((h) => ({ ...h })),
+        responseHeaders: [],
+        filter: current.filter,
+      })
+      const { revision, ruleState, coveredTabs } = await changeSpace(
+        target.windowId,
+        {
+          patch: { presetId, shortName, color },
+          summary: `保存为分组「${name}」`,
+        },
+        'agent',
+        this.callbacks.syncRules
+      )
+      await appendAudit({
+        actor,
+        action: 'groups.save',
+        windowId: target.windowId,
+        spaceAlias: spaceLabel(target),
+        summary: `保存为分组「${name}」(${safeHeaders.length} 条白名单头)`,
+        ok: true,
+      })
+      this.callbacks.notifyUi()
+      return {
+        windowId: target.windowId,
+        alias: spaceLabel(target),
+        presetId,
+        group: name,
+        shortName,
+        revision,
+        ruleState,
+        coveredTabs,
+        savedHeaders: safeHeaders.map((h) => h.name),
       }
     }
 

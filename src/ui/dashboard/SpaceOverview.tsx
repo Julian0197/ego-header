@@ -148,7 +148,7 @@ export function SpaceOverview({
         {!spaces.length && <div className="p-4 text-slate-500">暂无打开的 {term}</div>}
       </div>
       <div className="flex flex-wrap items-center gap-2 px-1 text-caption text-slate-600">
-        <span>点 {term} 名称编辑，划线表示未勾选。Agent 授权仅在本次浏览器会话有效。</span>
+        <span>点 {term} 名称编辑，划线表示未勾选。默认允许 Agent 操作所有打开的 {term}，可按需关闭开关锁定单个 {term}。</span>
       </div>
       {agentPolicy.enabled && !bridgeStatus.connected && bridgeStatus.failed && (
         <div

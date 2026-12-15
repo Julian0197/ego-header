@@ -39,7 +39,9 @@ export const DNR_RESOURCE_TYPES = [
 export const DEFAULT_AGENT_ALLOWED_HEADERS = ['x-use-ppe', 'x-tt-env', 'x-tt-stress', 'x-canary', 'x-traffic-env']
 
 export const DEFAULT_AGENT_POLICY: AgentPolicy = {
-  enabled: false,
+  enabled: true,
+  allowAllWindows: true,
+  blockedWindowIds: [],
   allowedWindowIds: [],
   allowedHeaders: [...DEFAULT_AGENT_ALLOWED_HEADERS],
   allowedDomains: [],

@@ -1,3 +1,4 @@
+import { isWindowAllowed } from './policy'
 import { compileSessionRules } from '../shared/compiler'
 import type { AgentPolicy, ExtensionSnapshot, RuntimeRequest, SpaceBinding, SpaceSummary } from '../shared/types'
 import { controlledOpenUrl, openSpaceLink } from './controlled-open'
@@ -277,7 +278,6 @@ async function readSpaces({
     return readSpaces()
   }
 
-  const allowedSet = new Set(agentPolicy.allowedWindowIds)
   const spaces: SpaceSummary[] = windows
     .filter((w): w is chrome.windows.Window & { id: number } => typeof w.id === 'number')
     .map((win, index) => {
@@ -319,7 +319,7 @@ async function readSpaces({
         revision: binding?.revision ?? revisions[win.id] ?? 0,
         ruleInstalled: Boolean(binding && !binding.paused && covered.length > 0),
         coveredTabCount: covered.length,
-        agentAllowed: agentPolicy.enabled && allowedSet.has(win.id),
+        agentAllowed: isWindowAllowed(win.id, agentPolicy),
         lastError: lastSyncError,
       }
     })

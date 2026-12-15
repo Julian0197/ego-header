@@ -1,6 +1,14 @@
 import { isSensitiveHeaderName } from '../shared/compiler'
 import type { AgentPolicy, SpaceBinding } from '../shared/types'
 
+export function isWindowAllowed(windowId: number, policy: AgentPolicy): boolean {
+  if (!policy.enabled) return false
+  if (policy.allowAllWindows !== false) {
+    return !(policy.blockedWindowIds ?? []).includes(windowId)
+  }
+  return policy.allowedWindowIds.includes(windowId)
+}
+
 export function allowedHeader(name: string, policy: AgentPolicy) {
   return !isSensitiveHeaderName(name) && policy.allowedHeaders.includes(name.trim().toLowerCase())
 }
@@ -22,7 +30,7 @@ export function assertAgentChange(
   policy: AgentPolicy,
   windowId: number
 ) {
-  if (!policy.enabled || !policy.allowedWindowIds.includes(windowId)) throw new Error('当前 Space 未授权')
+  if (!isWindowAllowed(windowId, policy)) throw new Error('当前 Space 已锁定或未授权')
   const protectedRows = (binding: SpaceBinding | null) =>
     binding?.headers.filter((row) => !allowedHeader(row.name, policy)) ?? []
   const responses = (b: SpaceBinding | null) => b?.responseHeaders ?? []

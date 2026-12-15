@@ -10,6 +10,8 @@ export const WRITE_COMMANDS = new Set([
   'headers.set',
   'headers.unset',
   'headers.applyFile',
+  'space.rename',
+  'groups.save',
   'open',
   'undo',
 ])
@@ -167,7 +169,7 @@ async function resolveSpace(hosts, actor, space, instancePid, cmd) {
         code: 'AGENT_DISABLED',
       })
     }
-    throw Object.assign(new Error('未找到已授权的目标 Space，请在管理页总览中为目标窗口开启「允许 Agent」'), {
+    throw Object.assign(new Error('未找到可用的目标 Space（可能已被锁定），请在 EgoHeader 弹窗点击 🤖 解锁或在总览核对'), {
       code: 'NEEDS_USER_GRANT',
     })
   }
@@ -188,9 +190,9 @@ export async function sendBridgeCommand(cmd, params = {}, options = {}) {
   if (hosts.length === 0) {
     const err = new Error(
       '未检测到在线的 EgoHeader 扩展桥接。请确认：\n' +
-        '1. Ego Lite / Chrome 已打开且已加载 EgoHeader 扩展；\n' +
-        '2. 已在管理页总览中为目标窗口开启「允许 Agent」；\n' +
-        '3. 已运行 `ego-header install-host` 注册本机助手。'
+        '1. Ego Lite / Chrome 已打开且已加载（或重载）EgoHeader 扩展；\n' +
+        '2. 已运行 `pnpm run setup`（或 `egoh install-host`）注册本机助手；\n' +
+        '3. 运行 `egoh doctor` 检查连接状态。'
     )
     err.code = 'BRIDGE_OFFLINE'
     throw err

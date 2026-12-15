@@ -50,6 +50,20 @@ test('Native Host bridges Unix Socket CLI & MCP commands to extension stdio clea
           ok: true,
           data: { windowId: msg.params.space, matched: true, url: msg.params.url, method: msg.params.method || 'GET' },
         })
+      } else if (msg.cmd === 'space.rename') {
+        writeNativeMessage(toHost, {
+          type: 'response',
+          id: msg.id,
+          ok: true,
+          data: { windowId: msg.params.space, alias: msg.params.name },
+        })
+      } else if (msg.cmd === 'groups.save') {
+        writeNativeMessage(toHost, {
+          type: 'response',
+          id: msg.id,
+          ok: true,
+          data: { windowId: msg.params.space, group: msg.params.name },
+        })
       } else if (msg.cmd === 'headers.pause') {
         writeNativeMessage(toHost, { type: 'response', id: msg.id, ok: true, data: msg.params })
       } else if (msg.cmd === 'headers.set') {
@@ -101,6 +115,24 @@ test('Native Host bridges Unix Socket CLI & MCP commands to extension stdio clea
 
     assert.ok(tools.tools.some((t) => t.name === 'ego_header_pause'))
     assert.ok(tools.tools.some((t) => t.name === 'ego_header_explain'))
+    assert.ok(tools.tools.some((t) => t.name === 'ego_header_rename'))
+    assert.ok(tools.tools.some((t) => t.name === 'ego_header_save_group'))
+    const renameRes = await handleMcpRequest(
+      {
+        method: 'tools/call',
+        params: { name: 'ego_header_rename', arguments: { space: '101', name: '1215 工作台修复', expectedRev: 3 } },
+      },
+      { hostsDir: tmpDir }
+    )
+    assert.deepEqual(JSON.parse(renameRes.content[0].text), { windowId: 101, alias: '1215 工作台修复' })
+    const saveGroupRes = await handleMcpRequest(
+      {
+        method: 'tools/call',
+        params: { name: 'ego_header_save_group', arguments: { space: '101', name: '1215 工作台修复', expectedRev: 3 } },
+      },
+      { hostsDir: tmpDir }
+    )
+    assert.deepEqual(JSON.parse(saveGroupRes.content[0].text), { windowId: 101, group: '1215 工作台修复' })
     const explainRes = await handleMcpRequest(
       {
         method: 'tools/call',

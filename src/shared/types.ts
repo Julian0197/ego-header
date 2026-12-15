@@ -66,6 +66,8 @@ export interface UndoRecord {
 
 export interface AgentPolicy {
   enabled: boolean
+  allowAllWindows?: boolean
+  blockedWindowIds?: number[]
   allowedWindowIds: number[]
   allowedHeaders: string[]
   allowedDomains: string[]

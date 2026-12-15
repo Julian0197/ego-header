@@ -137,9 +137,15 @@ export async function getAgentPolicy(): Promise<AgentPolicy> {
   const [local, session] = await Promise.all([chrome.storage.local.get(key), chrome.storage.session.get(key)])
   const prefs = local[key] as Partial<AgentPolicy> | undefined
   const grants = session[key] as Partial<AgentPolicy> | undefined
+  const hasExplicitLocalMode = prefs?.allowAllWindows !== undefined
+  const enabled = grants?.enabled !== undefined ? grants.enabled : hasExplicitLocalMode ? (prefs?.enabled ?? true) : true
+  const allowAllWindows =
+    grants?.allowAllWindows !== undefined ? grants.allowAllWindows : (prefs?.allowAllWindows ?? true)
   return {
-    enabled: grants?.enabled === true,
-    allowedWindowIds: grants?.allowedWindowIds ?? [],
+    enabled,
+    allowAllWindows,
+    blockedWindowIds: Array.isArray(grants?.blockedWindowIds) ? grants.blockedWindowIds : [],
+    allowedWindowIds: Array.isArray(grants?.allowedWindowIds) ? grants.allowedWindowIds : [],
     allowedHeaders: prefs?.allowedHeaders ?? [...DEFAULT_AGENT_POLICY.allowedHeaders],
     allowedDomains: prefs?.allowedDomains ?? [],
   }
@@ -151,25 +157,32 @@ export async function saveAgentPolicy(patch: Partial<AgentPolicy>): Promise<Agen
   const allowedHeaders = normalize(patch.allowedHeaders ?? current.allowedHeaders)
   const allowedDomains = normalize(patch.allowedDomains ?? current.allowedDomains)
   const enabled = patch.enabled ?? current.enabled
+  const allowAllWindows = patch.allowAllWindows ?? current.allowAllWindows ?? true
+  const blockedWindowIds = [...new Set(patch.blockedWindowIds ?? current.blockedWindowIds ?? [])]
   const allowedWindowIds = [...new Set(patch.allowedWindowIds ?? current.allowedWindowIds)]
   const key = STORAGE_KEYS.AGENT_POLICY
-  await chrome.storage.local.set({ [key]: { allowedHeaders, allowedDomains } })
-  await chrome.storage.session.set({ [key]: { enabled, allowedWindowIds } })
-  return { enabled, allowedWindowIds, allowedHeaders, allowedDomains }
+  await chrome.storage.local.set({ [key]: { enabled, allowAllWindows, allowedHeaders, allowedDomains } })
+  await chrome.storage.session.set({ [key]: { enabled, allowAllWindows, blockedWindowIds, allowedWindowIds } })
+  return { enabled, allowAllWindows, blockedWindowIds, allowedWindowIds, allowedHeaders, allowedDomains }
 }
 
 // Run inside serialize(): multiple dashboards can be open with different snapshots.
 export async function setSpaceAccess(windowId: number, allowed: boolean) {
   const policy = await getAgentPolicy()
-  // A previous master switch could leave dormant grants behind. Never reactivate those.
-  const ids = new Set(policy.enabled ? policy.allowedWindowIds : [])
   if (allowed) {
     await chrome.windows.get(windowId, { windowTypes: ['normal'] })
-    ids.add(windowId)
-  } else {
-    ids.delete(windowId)
   }
-  await saveAgentPolicy({ enabled: ids.size > 0, allowedWindowIds: [...ids] })
+  if (policy.allowAllWindows !== false) {
+    const blocked = new Set(policy.blockedWindowIds ?? [])
+    if (allowed) blocked.delete(windowId)
+    else blocked.add(windowId)
+    await saveAgentPolicy({ enabled: true, allowAllWindows: true, blockedWindowIds: [...blocked] })
+    return
+  }
+  const ids = new Set(policy.enabled ? policy.allowedWindowIds : [])
+  if (allowed) ids.add(windowId)
+  else ids.delete(windowId)
+  await saveAgentPolicy({ enabled: ids.size > 0, allowAllWindows: false, allowedWindowIds: [...ids] })
 }
 
 export async function setHeaderAccess(input: string, allowed: boolean) {
@@ -419,6 +432,14 @@ export async function pruneStaleWindows(openWindowIds: Set<number>): Promise<boo
   }
   if (changed) await chrome.storage.session.set(state)
   const policy = await getAgentPolicy()
+  if (policy.allowAllWindows !== false) {
+    const blocked = policy.blockedWindowIds ?? []
+    const nextBlocked = blocked.filter((id) => openWindowIds.has(id))
+    if (nextBlocked.length !== blocked.length) {
+      await saveAgentPolicy({ blockedWindowIds: nextBlocked })
+    }
+    return false
+  }
   const allowedWindowIds = policy.allowedWindowIds.filter((id) => openWindowIds.has(id))
   if (allowedWindowIds.length === policy.allowedWindowIds.length) return false
   const enabled = policy.enabled && allowedWindowIds.length > 0

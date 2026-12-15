@@ -153,6 +153,7 @@ export function PopupApp() {
               spaces={snapshot.spaces}
               currentId={hostContext.windowId}
               term={term}
+              recentNames={snapshot.recentWindowNames}
               onSaved={setSnapshot}
               onError={(msg) => setToast({ msg, tone: 'error' })}
               onSelect={async (id) => {
@@ -281,6 +282,7 @@ export function PopupApp() {
               onImport={() => void openDashboard('import')}
               saveLabel={group ? '保存修改' : '保存为组'}
               onSavePreset={binding ? () => setSavingPreset((v) => !v) : undefined}
+              valueHistory={snapshot.headerValueHistory}
               term={term}
             />
             {savingPreset && binding && (

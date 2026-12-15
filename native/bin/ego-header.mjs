@@ -38,6 +38,8 @@ Usage (可用 --instance <PID> 指定实例，写操作必须指定 --space 或 
   操作窗口时可用 --ego-space <taskId> 代替 --space，不自动接管窗口。
   ego-header spaces [--brief] [--json]                              列出所有已授权的在线 Space
   ego-header get [--space <id|alias>] [--json]            查看指定 Space 的 Header 配置
+  ego-header explain [--space <id|alias>] <url> [--method GET] [--type main_frame] [--tab ID]
+                                                          本地干跑诊断某请求是否会命中当前窗口规则
   ego-header use [--space <id|alias>] <preset|off>        切换组或解除绑定
   ego-header pause|resume [--space <id|alias>]            暂停或恢复，保留输入与勾选
   ego-header set [--space <id|alias>] key=val [...]       设置一个或多个白名单 Header
@@ -76,6 +78,7 @@ async function runCli([cmd, ...args]) {
     spaces: { ...instance, brief: boolean },
     resolve: { ...instance, 'ego-space': string },
     get: target,
+    explain: { ...target, url: string, method: string, type: string, tab: string },
     site: target,
     pause: change,
     resume: change,
@@ -102,7 +105,7 @@ async function runCli([cmd, ...args]) {
   const rawSpace = v['ego-space']
   if (rawSpace !== undefined && v.space !== undefined) throw new Error('--space 和 --ego-space 只能选一个')
   if (v.space !== undefined && !v.space.trim()) throw new Error('--space 不能为空')
-  if (!['set', 'unset', 'use', 'open', 'apply-file'].includes(cmd) && items.length)
+  if (!['set', 'unset', 'use', 'open', 'apply-file', 'explain'].includes(cmd) && items.length)
     throw new Error(`${cmd} 不接受额外参数`)
   if (cmd === 'skill') return console.log(guide())
   if (cmd === 'install-host') return print({ ok: true, ...installNativeHost({ extensionId: v['extension-id'] }) })
@@ -159,6 +162,18 @@ async function runCli([cmd, ...args]) {
     }
     case 'get':
       return print(await send('headers.get', { space }))
+    case 'explain': {
+      const tabId = integer(v.tab, 'tab', 0)
+      return print(
+        await send('headers.explain', {
+          space,
+          url: one(v.url),
+          method: v.method,
+          resourceType: v.type,
+          tabId,
+        })
+      )
+    }
     case 'pause':
     case 'resume':
       return print(await send('headers.pause', { space, paused: cmd === 'pause', expectedRev }))

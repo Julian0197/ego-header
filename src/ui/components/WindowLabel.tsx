@@ -10,6 +10,7 @@ export function WindowLabel({
   spaces,
   currentId,
   term = 'Space',
+  recentNames = [],
   onSelect,
   onSaved,
   onError,
@@ -18,14 +19,15 @@ export function WindowLabel({
   spaces?: SpaceSummary[]
   currentId?: number | null
   term?: WindowTerm
+  recentNames?: string[]
   onSelect?: (id: number) => void
   onSaved: (snapshot: ExtensionSnapshot) => void
   onError: (msg: string) => void
 }) {
   const [edit, setEdit] = useState(false)
   const [name, setName] = useState('')
-  const save = async () => {
-    const trimmed = name.trim()
+  const save = async (override?: string) => {
+    const trimmed = (override ?? name).trim()
     setEdit(false)
     if (trimmed === (space.customName ?? '')) return
     if (/^\d+$/.test(trimmed)) return onError(`纯数字用于 ${term} ID，名称请加上文字`)
@@ -37,23 +39,57 @@ export function WindowLabel({
       onError(e instanceof Error ? e.message : '命名失败')
     }
   }
+  const usedByOther = new Set(
+    (spaces ?? [])
+      .filter((s) => s.windowId !== space.windowId && s.customName)
+      .map((s) => s.customName!.toLowerCase())
+  )
+  const suggestions = recentNames.filter((n) => !usedByOther.has(n.toLowerCase()))
+  const listId = `ego-window-names-${space.windowId}`
   if (edit)
     return (
-      <input
-        autoFocus
-        aria-label="窗口名称"
-        className="ego-input min-w-0 flex-1"
-        maxLength={36}
-        placeholder="输入名称，留空恢复 ID"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        onBlur={() => void save()}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return
-          if (e.key === 'Enter') e.currentTarget.blur()
-          if (e.key === 'Escape') setEdit(false)
-        }}
-      />
+      <div className="relative min-w-0 flex-1">
+        <input
+          autoFocus
+          aria-label="窗口名称"
+          list={suggestions.length ? listId : undefined}
+          className="ego-input w-full min-w-0"
+          maxLength={36}
+          placeholder="输入名称，留空恢复 ID"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={() => void save()}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return
+            if (e.key === 'Enter') e.currentTarget.blur()
+            if (e.key === 'Escape') setEdit(false)
+          }}
+        />
+        {suggestions.length > 0 && (
+          <>
+            <datalist id={listId}>
+              {suggestions.map((item) => (
+                <option key={item} value={item} />
+              ))}
+            </datalist>
+            <div className="absolute top-full left-0 z-30 mt-1 flex max-w-[260px] flex-wrap gap-1 rounded-xl border border-slate-200 bg-white/95 p-1.5 shadow-md">
+              {suggestions.slice(0, 5).map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    void save(item)
+                  }}
+                  className="cursor-pointer rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-caption text-slate-700 hover:border-sky-300 hover:bg-sky-50 hover:text-sky-800"
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
     )
   const multi = spaces && spaces.length > 1
   const tip = spaceLabel(space, true, term)

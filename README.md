@@ -30,9 +30,9 @@ pnpm run build
 
 ## 配置请求头
 
-打开目标窗口，点工具栏上的 EgoHeader。左上角默认显示 `Space` 和窗口 ID，点铅笔可以改成「结算联调」等名称。使用下拉菜单切换要编辑的窗口。
+打开目标窗口，点工具栏上的 EgoHeader。左上角默认显示 `Space` 和窗口 ID，点铅笔可以改成「结算联调」等名称，并会自动记住常用别名供重开浏览器后一键复用。使用下拉菜单切换要编辑的窗口。
 
-1. 点「添加 Header」，左栏填名称，右栏填值。也可以点「批量粘贴」，每行一条，再点「解析并添加」。
+1. 点「添加 Header」，左栏填名称，右栏填值（非敏感请求头会自动提供历史泳道值下拉补全，敏感头不会记录历史）。也可以点「批量粘贴」，每行一条，再点「解析并添加」。
 2. 勾选要发送的行，确认右上角「启用 Header」已勾选。修改会自动应用到后续匹配的请求。已打开的页面可点「刷新当前页」重新加载。
 3. **取消勾选「启用 Header」可以暂停整个 Space。** 输入内容和每一行的勾选状态都会保留，再次勾选即可恢复。
 
@@ -69,7 +69,7 @@ x-tt-env: ppe_settle_a
 
 ![在选中的 Space 编辑 Header、暂停或切换组](docs/images/dashboard-headers.png)
 
-- **只发给指定网站**　输入域名后回车，或点「嗅探当前页域名」选择。页面与接口使用不同域名时，把需要的域名都加上。
+- **只发给指定网站**　在「全部站点生效」状态下，弹窗底部提供「仅限当前域」一键收窄按钮，避免误发往第三方域名触发 CORS 预检失败；也可以在 Filter 中输入域名后回车，或点「嗅探当前页域名」选择。页面与接口使用不同域名时，把需要的域名都加上。
 - **只匹配部分接口**　例如添加「包含 → URL 通配符 → `*/api/*`」和「包含 → 请求方法 → POST」。两者同时满足才命中。相同类型的包含条件满足任意一个即可，排除条件优先。
 - **更多条件**　支持 URL 正则（RE2）、资源类型和指定标签页。使用 URL 包含条件时，域名框只填主机名，端口和路径写入 URL 条件。标签页 ID 只在本次会话有效，保存为组前需移除标签页条件。
 - **响应头与 CSP**　先指定目标域名，再设置或移除响应头。CSP 每行填写一条指令，点「应用 CSP」后刷新。要撤销覆盖，点「恢复站点策略」并刷新。只在自己控制的测试站点使用。
@@ -159,6 +159,7 @@ pnpm run setup
 ```bash
 egoh spaces --brief --json
 egoh get --instance 12345 --space 56789
+egoh explain --instance 12345 --space 56789 https://api.example.test/v1/order --method POST --type xmlhttprequest
 egoh set --instance 12345 --space 56789 --rev 8 x-use-ppe=1 x-tt-env=ppe_settle_fix
 egoh get --instance 12345 --space 56789
 
@@ -198,7 +199,7 @@ Task Space 编号和扩展窗口 ID 是两套编号。CLI 通过该任务中的�
 先用 `ego_header_spaces` 的 `brief: true` 查窗口，未授权的窗口只计入总数。随后把同一条记录的 `instancePid` 和 `windowId`（转为字符串，传入 `space`）交给 `ego_header_get` 或 `ego_header_set`，写入时用 `expectedRev` 传回读到的 `revision`。同名会拒绝操作，重连后重新获取实例号。
 
 <details>
-<summary>全部 9 个 MCP 工具与参数</summary>
+<summary>全部 10 个 MCP 工具与参数</summary>
 
 所有工具都接受可选的 `instancePid`。只读工具只有一个授权窗口时可省略 `space`；**所有写操作（含 `open`、`undo`）都必须显式传入非空 `space`**，并建议附带 `expectedRev` 防并发覆盖。
 
@@ -206,6 +207,7 @@ Task Space 编号和扩展窗口 ID 是两套编号。CLI 通过该任务中的�
 | --- | --- | --- |
 | `ego_header_spaces` | 列出已授权窗口、白名单请求头和可用组。简版省略值和详细配置 | `brief?` |
 | `ego_header_get` | 读取配置、`revision` 与规则安装状态 | `space?` |
+| `ego_header_explain` | 纯本地干跑诊断某 URL / 方法 / 资源类型是否命中规则及未命中原因 | `url`, `space?`, `method?`, `resourceType?`, `tabId?` |
 | `ego_header_use` | 切换到指定组，传 `off` 解除绑定 | `space`, `preset`, `expectedRev?` |
 | `ego_header_set` | 设置白名单请求头，可指定域名 | `space`, `headers`, `domains?`, `expectedRev?` |
 | `ego_header_pause` | 暂停或恢复，保留配置 | `space`, `paused`, `expectedRev?` |

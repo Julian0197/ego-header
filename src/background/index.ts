@@ -23,6 +23,7 @@ import {
   getWindowNames,
   renameWindow,
   getPresets,
+  getUiHistory,
   getUndoMap,
   getWindowTerm,
   importPresetRecords,
@@ -338,12 +339,13 @@ const bridge = new NativeBridgeController({
 })
 
 async function buildSnapshot(windowId?: number, tabId?: number, verify = false): Promise<ExtensionSnapshot> {
-  const [{ spaces, agentPolicy }, presets, auditLog, undoMap, windowTerm] = await Promise.all([
+  const [{ spaces, agentPolicy }, presets, auditLog, undoMap, windowTerm, uiHistory] = await Promise.all([
     readSpaces({ verify }),
     getPresets(),
     getAuditLog(),
     getUndoMap(),
     getWindowTerm(),
+    getUiHistory(),
   ])
 
   let resolvedWindowId = windowId ?? null
@@ -367,6 +369,8 @@ async function buildSnapshot(windowId?: number, tabId?: number, verify = false):
     currentWindowId: resolvedWindowId,
     currentTabId: resolvedTabId,
     windowTerm,
+    recentWindowNames: uiHistory.recentWindowNames,
+    headerValueHistory: uiHistory.headerValueHistory,
     spaces,
     presets,
     agentPolicy,

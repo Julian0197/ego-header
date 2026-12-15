@@ -19,6 +19,7 @@ export function HeaderEditor({
   compact = false,
   isAllDomains = false,
   term = 'Space',
+  valueHistory = {},
 }: {
   headers: HeaderRow[]
   ref?: Ref<HeaderEditorHandle>
@@ -29,6 +30,7 @@ export function HeaderEditor({
   compact?: boolean
   isAllDomains?: boolean
   term?: WindowTerm
+  valueHistory?: Record<string, string[]>
 }) {
   const [draft, setDraft] = useState<HeaderRow[]>(headers)
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({})
@@ -195,15 +197,32 @@ export function HeaderEditor({
                 {row.operation === 'remove' ? (
                   <span className="flex-1 text-caption text-rose-500">移除该请求头</span>
                 ) : (
-                  <input
-                    type={masked ? 'password' : 'text'}
-                    value={row.value}
-                    title={sensitive ? undefined : row.value}
-                    aria-label={`第 ${rowIndex + 1} 行请求头值`}
-                    placeholder="Value"
-                    onChange={(e) => updateRow(row.id, { value: e.target.value })}
-                    className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-slate-400"
-                  />
+                  (() => {
+                    const keyLower = row.name.trim().toLowerCase()
+                    const suggestions = !sensitive && keyLower ? valueHistory[keyLower] : undefined
+                    const listId = suggestions?.length ? `ego-val-${row.id}` : undefined
+                    return (
+                      <>
+                        <input
+                          type={masked ? 'password' : 'text'}
+                          value={row.value}
+                          list={listId}
+                          title={sensitive ? undefined : row.value}
+                          aria-label={`第 ${rowIndex + 1} 行请求头值`}
+                          placeholder="Value"
+                          onChange={(e) => updateRow(row.id, { value: e.target.value })}
+                          className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-slate-400"
+                        />
+                        {listId && suggestions && (
+                          <datalist id={listId}>
+                            {suggestions.map((val) => (
+                              <option key={val} value={val} />
+                            ))}
+                          </datalist>
+                        )}
+                      </>
+                    )
+                  })()
                 )}
 
                 {sensitive && row.operation === 'set' && (

@@ -805,3 +805,96 @@ it('shows Agent edit provenance in Dashboard Headers and setup guidance when bri
   await act(async () => reconnect.click())
   expect(sendMessage).toHaveBeenLastCalledWith({ type: 'RECONNECT_BRIDGE' })
 })
+
+it('offers recent window aliases, non-sensitive value datalists, and 1-click current-host narrowing in Popup', async () => {
+  const { PopupApp } = await import('../src/ui/popup/PopupApp')
+  const snap = {
+    currentWindowId: 5,
+    windowTerm: 'Space' as const,
+    recentWindowNames: ['资金联调', '回归对照'],
+    headerValueHistory: {
+      'x-tt-env': ['ppe_fund_a', 'ppe_fund_b'],
+      authorization: ['Bearer SHOULD_NOT_SHOW'],
+    },
+    presets: [],
+    agentPolicy: { enabled: false, allowedHeaders: ['x-tt-env'], allowedWindowIds: [] },
+    bridgeStatus: { connected: false, failed: false },
+    auditLog: [],
+    syncError: null,
+    lastUndoByWindow: {},
+    spaces: [
+      {
+        windowId: 5,
+        name: 'Space 5',
+        tabCount: 1,
+        activeTabId: 1,
+        activeTabOrigin: 'https://finance.example.test',
+        tabs: [
+          {
+            id: 1,
+            windowId: 5,
+            title: 'Finance',
+            url: 'https://finance.example.test/',
+            origin: 'https://finance.example.test',
+            active: true,
+          },
+        ],
+        agentAllowed: false,
+        binding: {
+          windowId: 5,
+          alias: '',
+          presetId: null,
+          shortName: 'CUST',
+          color: '#345bd2',
+          paused: false,
+          headers: [
+            { id: 'h1', enabled: true, name: 'x-tt-env', value: 'ppe_fund_a', operation: 'set' as const },
+            { id: 'h2', enabled: false, name: 'Authorization', value: 'Bearer xyz', operation: 'set' as const },
+          ],
+          filter: { mode: 'all' as const, domains: [] },
+          revision: 1,
+          updatedAt: 1,
+          updatedBy: 'user' as const,
+        },
+      },
+    ],
+  }
+  const sendMessage = vi.fn(async (msg: { type: string }) => ({
+    ok: true,
+    data: msg.type === 'UPDATE_BINDING' ? { snapshot: snap } : snap,
+  }))
+  vi.stubGlobal('chrome', {
+    runtime: { sendMessage, onMessage: { addListener: vi.fn(), removeListener: vi.fn() } },
+    tabs: { query: async () => [{ id: 1, windowId: 5 }] },
+  })
+  await act(async () => root.render(createElement(PopupApp)))
+
+  // Non-sensitive header value has datalist suggestions; sensitive header does NOT
+  const valInputs = container.querySelectorAll<HTMLInputElement>('input[placeholder="Value"]')
+  expect(valInputs[0].getAttribute('list')).toBe('ego-val-h1')
+  expect(valInputs[1].getAttribute('list')).toBeNull()
+  expect(container.querySelector('#ego-val-h1')?.innerHTML).toContain('ppe_fund_b')
+  expect(container.innerHTML).not.toContain('SHOULD_NOT_SHOW')
+
+  // 1-click narrow to current host
+  const narrowBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+    b.textContent?.includes('仅限 finance.example.test')
+  )!
+  expect(narrowBtn).toBeTruthy()
+  await act(async () => narrowBtn.click())
+  expect(sendMessage).toHaveBeenLastCalledWith({
+    type: 'UPDATE_BINDING',
+    windowId: 5,
+    patch: { filter: { mode: 'domains', domains: ['finance.example.test'] } },
+  })
+
+  // Recent window alias chips appear on rename click and save immediately
+  const renameBtn = container.querySelector<HTMLButtonElement>('button[aria-label="重命名窗口"]')!
+  await act(async () => renameBtn.click())
+  const chip = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+    (b) => b.textContent === '资金联调'
+  )!
+  expect(chip).toBeTruthy()
+  await act(async () => chip.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })))
+  expect(sendMessage).toHaveBeenLastCalledWith({ type: 'RENAME_SPACE', windowId: 5, name: '资金联调' })
+})

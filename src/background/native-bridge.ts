@@ -1,4 +1,5 @@
 import { isSensitiveHeaderName, validateHeaderRow } from '../shared/compiler'
+import { explainSpaceRequest } from '../shared/explain'
 import { NATIVE_HOST_NAME, makeId } from '../shared/constants'
 import { currentGroup, isUserGroup, spaceLabel, switchGroupPatch } from '../shared/groups'
 import { parseImportJson } from '../shared/import-export'
@@ -303,6 +304,30 @@ export class NativeBridgeController {
           enabled: h.enabled,
           operation: h.operation,
         })),
+      }
+    }
+
+    if (env.cmd === 'headers.explain') {
+      const url = String(p.url ?? '')
+      const method = typeof p.method === 'string' ? p.method : undefined
+      const resourceType = typeof p.resourceType === 'string' ? p.resourceType : undefined
+      const tabId = typeof p.tabId === 'number' ? p.tabId : undefined
+      return {
+        windowId: target.windowId,
+        alias: spaceLabel(target),
+        revision: rev,
+        ...explainSpaceRequest({
+          binding: target.binding,
+          tabIds: target.tabs.map((t) => t.id),
+          url,
+          method,
+          resourceType,
+          tabId,
+          formatHeader: (row, kind) =>
+            kind === 'request' && allowedHeader(row.name, policy)
+              ? { name: row.name, operation: row.operation, ...(row.operation === 'set' ? { value: row.value } : {}) }
+              : { name: row.name, operation: row.operation, ...(row.operation === 'set' ? { valueRedacted: true } : {}) },
+        }),
       }
     }
 

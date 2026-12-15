@@ -21,6 +21,70 @@ function clone<T>(val: T): T {
 interface UiPrefs {
   windowTerm?: WindowTerm
   detectedBrowser?: string
+  recentWindowNames?: string[]
+  headerValueHistory?: Record<string, string[]>
+}
+
+const MAX_RECENT_WINDOW_NAMES = 8
+const MAX_HISTORY_HEADERS = 24
+const MAX_HISTORY_VALUES_PER_HEADER = 10
+const MAX_HISTORY_VALUE_LENGTH = 120
+
+export async function getUiHistory(): Promise<{
+  recentWindowNames: string[]
+  headerValueHistory: Record<string, string[]>
+}> {
+  const res = await chrome.storage.local.get(STORAGE_KEYS.UI_PREFS)
+  const prefs = res[STORAGE_KEYS.UI_PREFS] as UiPrefs | undefined
+  return {
+    recentWindowNames: Array.isArray(prefs?.recentWindowNames) ? prefs.recentWindowNames : [],
+    headerValueHistory:
+      prefs?.headerValueHistory && typeof prefs.headerValueHistory === 'object' ? prefs.headerValueHistory : {},
+  }
+}
+
+export async function recordWindowNameHistory(name: string): Promise<void> {
+  const text = name.trim()
+  if (!text || /^\d+$/.test(text)) return
+  const res = await chrome.storage.local.get(STORAGE_KEYS.UI_PREFS)
+  const prefs = (res[STORAGE_KEYS.UI_PREFS] as UiPrefs | undefined) ?? {}
+  const prev = Array.isArray(prefs.recentWindowNames) ? prefs.recentWindowNames : []
+  const next = [text, ...prev.filter((n) => n.toLowerCase() !== text.toLowerCase())].slice(0, MAX_RECENT_WINDOW_NAMES)
+  await chrome.storage.local.set({ [STORAGE_KEYS.UI_PREFS]: { ...prefs, recentWindowNames: next } })
+}
+
+export async function recordHeaderValueHistory(
+  rows: { name: string; value: string; enabled: boolean; operation: string }[]
+): Promise<void> {
+  const candidates = rows.filter(
+    (r) =>
+      r.enabled &&
+      r.operation === 'set' &&
+      r.name.trim() &&
+      r.value.trim() &&
+      r.value.length <= MAX_HISTORY_VALUE_LENGTH &&
+      !isSensitiveHeaderName(r.name) &&
+      validateHeaderRow({ name: r.name, value: r.value, operation: 'set' }).valid
+  )
+  if (!candidates.length) return
+  const res = await chrome.storage.local.get(STORAGE_KEYS.UI_PREFS)
+  const prefs = (res[STORAGE_KEYS.UI_PREFS] as UiPrefs | undefined) ?? {}
+  const map: Record<string, string[]> = { ...(prefs.headerValueHistory ?? {}) }
+  let changed = false
+  for (const row of candidates) {
+    const key = row.name.trim().toLowerCase()
+    const val = row.value.trim()
+    const existing = Array.isArray(map[key]) ? map[key] : []
+    if (existing[0] === val) continue
+    map[key] = [val, ...existing.filter((v) => v !== val)].slice(0, MAX_HISTORY_VALUES_PER_HEADER)
+    changed = true
+  }
+  if (!changed) return
+  const keys = Object.keys(map)
+  if (keys.length > MAX_HISTORY_HEADERS) {
+    for (const oldKey of keys.slice(0, keys.length - MAX_HISTORY_HEADERS)) delete map[oldKey]
+  }
+  await chrome.storage.local.set({ [STORAGE_KEYS.UI_PREFS]: { ...prefs, headerValueHistory: map } })
 }
 
 export async function getWindowTerm(): Promise<WindowTerm> {
@@ -135,8 +199,10 @@ export async function renameWindow(windowId: number, name: string) {
     Object.entries(names).some(([id, n]) => Number(id) !== windowId && n.toLowerCase() === text.toLowerCase())
   )
     throw new Error('该名称已在其他窗口使用')
-  if (text) names[windowId] = text
-  else delete names[windowId]
+  if (text) {
+    names[windowId] = text
+    await recordWindowNameHistory(text)
+  } else delete names[windowId]
   await chrome.storage.session.set({ [STORAGE_KEYS.SESSION_NAMES]: names })
 }
 
@@ -282,6 +348,9 @@ export async function changeSpace(windowId: number, change: Change, actor: 'user
   } catch (err) {
     await syncRules()
     throw err
+  }
+  if (binding?.headers?.length) {
+    await recordHeaderValueHistory(binding.headers)
   }
   const coveredTabs = sync.coveredTabsByWindow[windowId]?.length ?? 0
   const ruleState = !binding ? 'off' : binding.paused ? 'paused' : coveredTabs ? 'installed' : 'pending'

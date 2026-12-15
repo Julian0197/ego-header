@@ -789,3 +789,51 @@ it('preserves manual undo without adding a manual switch to Agent activity', asy
   expect(updated.lastUndoByWindow[1]?.actor).toBe('user')
   expect(updated.auditLog).toEqual([])
 })
+
+it('records recent window aliases and non-sensitive header values, never sensitive ones', async () => {
+  await request({ type: 'RENAME_SPACE', windowId: 1, name: '结算联调' })
+  await request({ type: 'RENAME_SPACE', windowId: 2, name: '回归对照' })
+  await patch(1, {
+    headers: [
+      header('x-tt-env', 'ppe_lane_alpha'),
+      header('Authorization', 'Bearer SUPER_SECRET'),
+      header('Cookie', 'sid=SECRET_COOKIE'),
+      header('x-api-token', 'SECRET_TOKEN'),
+    ],
+    filter: filter('a.test'),
+  })
+  const snap = await snapshot()
+  expect(snap.recentWindowNames?.slice(0, 2)).toEqual(['回归对照', '结算联调'])
+  expect(snap.headerValueHistory?.['x-tt-env']).toContain('ppe_lane_alpha')
+  expect(snap.headerValueHistory?.authorization).toBeUndefined()
+  expect(snap.headerValueHistory?.cookie).toBeUndefined()
+  expect(snap.headerValueHistory?.['x-api-token']).toBeUndefined()
+  expect(JSON.stringify(snap.headerValueHistory)).not.toMatch(/SECRET/)
+})
+
+it('explains Space rules locally and redacts non-allowlisted request headers and all response headers', async () => {
+  await patch(1, {
+    headers: [header('x-tt-env', 'ppe_demo'), header('x-private', 'SECRET_REQ')],
+    responseHeaders: [header('x-resp-debug', 'SECRET_RESP')],
+    filter: filter('a.test'),
+  })
+  const hit = (await agent('headers.explain', { url: 'https://api.a.test/v1', method: 'GET' })) as {
+    matched: boolean
+    appliedRequestHeaders: Array<{ name: string; value?: string; valueRedacted?: boolean }>
+    appliedResponseHeaders: Array<{ name: string; value?: string; valueRedacted?: boolean }>
+  }
+  expect(hit.matched).toBe(true)
+  expect(hit.appliedRequestHeaders).toEqual([
+    { name: 'x-tt-env', operation: 'set', value: 'ppe_demo' },
+    { name: 'x-private', operation: 'set', valueRedacted: true },
+  ])
+  expect(hit.appliedResponseHeaders).toEqual([{ name: 'x-resp-debug', operation: 'set', valueRedacted: true }])
+  expect(JSON.stringify(hit)).not.toMatch(/SECRET_REQ|SECRET_RESP/)
+
+  const miss = (await agent('headers.explain', { url: 'https://other.test/v1' })) as {
+    matched: boolean
+    reasons: string[]
+  }
+  expect(miss.matched).toBe(false)
+  expect(miss.reasons[0]).toContain('other.test')
+})

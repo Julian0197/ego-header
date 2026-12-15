@@ -43,6 +43,13 @@ test('Native Host bridges Unix Socket CLI & MCP commands to extension stdio clea
         })
       } else if (msg.cmd === 'headers.get') {
         writeNativeMessage(toHost, { type: 'response', id: msg.id, ok: true, data: { windowId: msg.params.space } })
+      } else if (msg.cmd === 'headers.explain') {
+        writeNativeMessage(toHost, {
+          type: 'response',
+          id: msg.id,
+          ok: true,
+          data: { windowId: msg.params.space, matched: true, url: msg.params.url, method: msg.params.method || 'GET' },
+        })
       } else if (msg.cmd === 'headers.pause') {
         writeNativeMessage(toHost, { type: 'response', id: msg.id, ok: true, data: msg.params })
       } else if (msg.cmd === 'headers.set') {
@@ -93,6 +100,23 @@ test('Native Host bridges Unix Socket CLI & MCP commands to extension stdio clea
     assert.ok(tools.tools.some((t) => t.name === 'ego_header_set'))
 
     assert.ok(tools.tools.some((t) => t.name === 'ego_header_pause'))
+    assert.ok(tools.tools.some((t) => t.name === 'ego_header_explain'))
+    const explainRes = await handleMcpRequest(
+      {
+        method: 'tools/call',
+        params: {
+          name: 'ego_header_explain',
+          arguments: { space: '101', url: 'https://api.example.test/v1', method: 'POST', resourceType: 'xmlhttprequest' },
+        },
+      },
+      { hostsDir: tmpDir }
+    )
+    assert.deepEqual(JSON.parse(explainRes.content[0].text), {
+      windowId: 101,
+      matched: true,
+      url: 'https://api.example.test/v1',
+      method: 'POST',
+    })
     const brief = await handleMcpRequest(
       { method: 'tools/call', params: { name: 'ego_header_spaces', arguments: { brief: true } } },
       { hostsDir: tmpDir }

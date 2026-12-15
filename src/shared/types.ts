@@ -125,6 +125,8 @@ export interface ExtensionSnapshot {
   currentWindowId: number | null
   currentTabId: number | null
   windowTerm?: WindowTerm
+  recentWindowNames?: string[]
+  headerValueHistory?: Record<string, string[]>
   spaces: SpaceSummary[]
   presets: Preset[]
   agentPolicy: AgentPolicy

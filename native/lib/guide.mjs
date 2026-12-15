@@ -11,6 +11,7 @@ export function guide() {
 
 常用命令（将大写占位符替换为实际值）
   egoh get --instance PID --space WINDOW_ID
+  egoh explain --instance PID --space WINDOW_ID https://api.example.test/path --method POST --type xmlhttprequest
   egoh set --instance PID --space WINDOW_ID --rev REV x-use-ppe=1 x-tt-env=ppe_example
   egoh pause --instance PID --space WINDOW_ID --rev REV
   egoh resume --instance PID --space WINDOW_ID --rev REV

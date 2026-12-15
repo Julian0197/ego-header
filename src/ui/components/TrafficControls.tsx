@@ -1,6 +1,6 @@
 import { Dropdown } from './Dropdown'
 import { DomainBar } from './DomainBar'
-import { Braces, ListFilter, ShieldCheck, X } from 'lucide-react'
+import { Braces, Globe, ListFilter, ShieldCheck, X } from 'lucide-react'
 import { useState, useEffect, useRef } from 'react'
 import { makeId } from '../../shared/constants'
 import { isSensitiveHeaderName, validateHeaderRow } from '../../shared/compiler'
@@ -48,6 +48,19 @@ export function TrafficControls({
       ? space.tabs.filter((t) => t.origin).map((t) => ({ value: String(t.id), label: t.title || t.origin! }))
       : null)
   const scoped = filter.mode === 'domains' && filter.domains.length > 0
+  const currentHost = (() => {
+    if (!space.activeTabOrigin) return null
+    try {
+      return new URL(space.activeTabOrigin).hostname.toLowerCase()
+    } catch {
+      return null
+    }
+  })()
+  const showQuickScope =
+    !scoped &&
+    filter.mode === 'all' &&
+    Boolean(currentHost) &&
+    Boolean(space.binding?.headers?.some((h) => h.name.trim()))
   const saveFilters = (next: FilterRule[]) => onChange({ filter: { ...filter, rules: next } })
   const addFilter = async () => {
     const target = value.trim()
@@ -109,6 +122,22 @@ export function TrafficControls({
           </button>
         ))}
       </div>
+      {showQuickScope && currentHost && (
+        <div className="flex items-center justify-between gap-2 px-1 text-caption text-slate-600">
+          <span className="inline-flex min-w-0 items-center gap-1 truncate">
+            <Globe size={12} className="shrink-0 text-sky-600" />
+            <span className="truncate">当前全部站点生效</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void onChange({ filter: { ...filter, mode: 'domains', domains: [currentHost] } })}
+            className="ego-btn shrink-0 !px-2 !py-0.5 !text-caption text-sky-800"
+            title={`将 Filter 一键收窄到 ${currentHost}（含子域），避免第三方跨域 CORS 预检失败`}
+          >
+            仅限 {currentHost}
+          </button>
+        </div>
+      )}
       {pane === 'Filter' && (
         <>
           <DomainBar filter={filter} tabId={space.activeTabId} onChange={(filter) => void onChange({ filter })} />

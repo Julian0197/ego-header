@@ -297,3 +297,31 @@ test('handles corrupted manifest JSON, custom extension ID, single-quoted node p
   assert.equal(doc.instances[0].legacy, true)
   await assert.rejects(cli('resolve', '--ego-space', '89'), /AGENT_DISABLED/)
 })
+
+test('egoh explain forwards url, method, resourceType and tabId to headers.explain', async (t) => {
+  const { tmp, cli } = fixture(t)
+  const commands = await fakeInstance(t, tmp, 100, 'Chrome', [space])
+  await cli(
+    'explain',
+    '--instance',
+    '100',
+    '--space',
+    '42',
+    'https://api.example.test/v1/order',
+    '--method',
+    'POST',
+    '--type',
+    'xmlhttprequest',
+    '--tab',
+    '11'
+  )
+  assert.equal(commands.length, 1)
+  assert.equal(commands[0].cmd, 'headers.explain')
+  assert.deepEqual(commands[0].params, {
+    space: 42,
+    url: 'https://api.example.test/v1/order',
+    method: 'POST',
+    resourceType: 'xmlhttprequest',
+    tabId: 11,
+  })
+})

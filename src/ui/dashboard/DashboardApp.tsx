@@ -361,7 +361,9 @@ export function DashboardApp() {
                 <WindowLabel
                   key={selectedSpace.windowId}
                   space={selectedSpace}
+                  spaces={snapshot.spaces}
                   term={term}
+                  recentNames={snapshot.recentWindowNames}
                   onSaved={setSnapshot}
                   onError={(msg) => setToast({ msg, tone: 'error' })}
                 />
@@ -539,6 +541,7 @@ export function DashboardApp() {
                 onChange={(headers) => patchBinding({ headers })}
                 onImport={!binding?.headers.length ? () => setImporting(true) : undefined}
                 term={term}
+                valueHistory={snapshot.headerValueHistory}
               />
             </div>
 

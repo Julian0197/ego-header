@@ -23,6 +23,22 @@ const TOOLS = [
     },
   },
   {
+    name: 'ego_header_explain',
+    description:
+      '纯本地干跑诊断：不发网络请求，检查指定 URL、请求方法和资源类型在当前 Space 规则下是否会注入 Header，以及未命中的精确原因。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        space: { type: 'string', description: 'Space 别名、短名或 windowId（仅一个已授权 Space 时可省略）' },
+        url: { type: 'string', description: '待诊断的 HTTP(S) URL' },
+        method: { type: 'string', description: '可选：HTTP 请求方法，默认 GET' },
+        resourceType: { type: 'string', description: '可选：资源类型（如 main_frame、xmlhttprequest），默认 main_frame' },
+        tabId: { type: 'integer', minimum: 0, description: '可选：指定标签页 ID 检查标签页过滤条件' },
+      },
+      required: ['url'],
+    },
+  },
+  {
     name: 'ego_header_use',
     description: '切换当前 Space 的 Header 组。off 会解除绑定，临时暂停请用 ego_header_pause。',
     inputSchema: {
@@ -191,6 +207,19 @@ export async function handleMcpRequest(req, options = {}) {
         break
       case 'ego_header_get':
         data = await sendBridgeCommand('headers.get', { space }, callOpts)
+        break
+      case 'ego_header_explain':
+        data = await sendBridgeCommand(
+          'headers.explain',
+          {
+            space,
+            url: args.url,
+            method: args.method,
+            resourceType: args.resourceType,
+            tabId: validateOptionalInt(args.tabId, 'tabId', 0),
+          },
+          callOpts
+        )
         break
       case 'ego_header_use':
         data = await sendBridgeCommand('headers.use', { space, preset: args.preset, expectedRev }, callOpts)

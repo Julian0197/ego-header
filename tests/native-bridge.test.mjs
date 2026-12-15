@@ -1,22 +1,19 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { sendBridgeCommand } from '../native/lib/client.mjs'
 import { startNativeHost } from '../native/lib/host.mjs'
-import { handleMcpRequest } from '../native/lib/mcp.mjs'
 import { createNativeMessageReader, writeNativeMessage } from '../native/lib/protocol.mjs'
 
-test('Native Host bridges Unix Socket CLI & MCP commands to extension stdio cleanly', async () => {
+test('Native Host bridges Unix Socket CLI commands to extension stdio cleanly', async () => {
   const tmpDir = fs.mkdtempSync(path.join('/tmp', 'egoh-test-'))
   const toHost = new PassThrough()
   const fromHost = new PassThrough()
 
   const host = startNativeHost({ stdin: toHost, stdout: fromHost, hostsDir: tmpDir })
 
-  // Mock Extension Service Worker reading fromHost and replying toHost
   createNativeMessageReader(fromHost, (msg) => {
     if (msg.type === 'request') {
       if (msg.cmd === 'spaces.list') {
@@ -38,7 +35,6 @@ test('Native Host bridges Unix Socket CLI & MCP commands to extension stdio clea
               },
             ],
             presets: [{ id: 'preset_ppe_a', name: 'PPE · A' }],
-            allowedHeaders: ['x-use-ppe', 'x-tt-env'],
           },
         })
       } else if (msg.cmd === 'headers.get') {
@@ -64,8 +60,6 @@ test('Native Host bridges Unix Socket CLI & MCP commands to extension stdio clea
           ok: true,
           data: { windowId: msg.params.space, group: msg.params.name },
         })
-      } else if (msg.cmd === 'headers.pause') {
-        writeNativeMessage(toHost, { type: 'response', id: msg.id, ok: true, data: msg.params })
       } else if (msg.cmd === 'headers.set') {
         writeNativeMessage(toHost, {
           type: 'response',
@@ -83,99 +77,39 @@ test('Native Host bridges Unix Socket CLI & MCP commands to extension stdio clea
   })
 
   try {
-    // Wait briefly for socket listen
     await new Promise((r) => setTimeout(r, 80))
-
-    // Extension sends hello
     writeNativeMessage(toHost, { type: 'hello', extensionId: 'mlgekgcdlfajhigfbmknaopcabeohnka', browser: 'EgoLite' })
     await new Promise((r) => setTimeout(r, 50))
 
-    // 1. CLI client path
     const spacesRes = await sendBridgeCommand('spaces.list', {}, { hostsDir: tmpDir })
     assert.equal(spacesRes.authorizedSpaces[0].alias, '结算联调 A')
 
     assert.deepEqual(await sendBridgeCommand('headers.get', { space: '结算联调 A' }, { hostsDir: tmpDir }), {
       windowId: 101,
     })
-    const byAlias = await handleMcpRequest(
-      {
-        method: 'tools/call',
-        params: { name: 'ego_header_get', arguments: { space: '结算联调 A' } },
-      },
+    assert.deepEqual(
+      await sendBridgeCommand(
+        'headers.explain',
+        { space: '101', url: 'https://api.example.test/v1', method: 'POST' },
+        { hostsDir: tmpDir }
+      ),
+      { windowId: 101, matched: true, url: 'https://api.example.test/v1', method: 'POST' }
+    )
+    assert.deepEqual(
+      await sendBridgeCommand('space.rename', { space: '101', name: '1215 工作台修复' }, { hostsDir: tmpDir }),
+      { windowId: 101, alias: '1215 工作台修复' }
+    )
+    assert.deepEqual(
+      await sendBridgeCommand('groups.save', { space: '101', name: '1215 工作台修复' }, { hostsDir: tmpDir }),
+      { windowId: 101, group: '1215 工作台修复' }
+    )
+    const setRes = await sendBridgeCommand(
+      'headers.set',
+      { space: '101', headers: [{ name: 'x-tt-env', value: 'ppe_fix' }] },
       { hostsDir: tmpDir }
     )
-    assert.deepEqual(JSON.parse(byAlias.content[0].text), { windowId: 101 })
-
-    // 2. MCP JSON-RPC path
-    const init = await handleMcpRequest({ method: 'initialize' }, { hostsDir: tmpDir })
-    assert.equal(init.serverInfo.name, 'ego-header')
-
-    const tools = await handleMcpRequest({ method: 'tools/list' }, { hostsDir: tmpDir })
-    assert.ok(tools.tools.some((t) => t.name === 'ego_header_set'))
-
-    assert.ok(tools.tools.some((t) => t.name === 'ego_header_pause'))
-    assert.ok(tools.tools.some((t) => t.name === 'ego_header_explain'))
-    assert.ok(tools.tools.some((t) => t.name === 'ego_header_rename'))
-    assert.ok(tools.tools.some((t) => t.name === 'ego_header_save_group'))
-    const renameRes = await handleMcpRequest(
-      {
-        method: 'tools/call',
-        params: { name: 'ego_header_rename', arguments: { space: '101', name: '1215 工作台修复', expectedRev: 3 } },
-      },
-      { hostsDir: tmpDir }
-    )
-    assert.deepEqual(JSON.parse(renameRes.content[0].text), { windowId: 101, alias: '1215 工作台修复' })
-    const saveGroupRes = await handleMcpRequest(
-      {
-        method: 'tools/call',
-        params: { name: 'ego_header_save_group', arguments: { space: '101', name: '1215 工作台修复', expectedRev: 3 } },
-      },
-      { hostsDir: tmpDir }
-    )
-    assert.deepEqual(JSON.parse(saveGroupRes.content[0].text), { windowId: 101, group: '1215 工作台修复' })
-    const explainRes = await handleMcpRequest(
-      {
-        method: 'tools/call',
-        params: {
-          name: 'ego_header_explain',
-          arguments: { space: '101', url: 'https://api.example.test/v1', method: 'POST', resourceType: 'xmlhttprequest' },
-        },
-      },
-      { hostsDir: tmpDir }
-    )
-    assert.deepEqual(JSON.parse(explainRes.content[0].text), {
-      windowId: 101,
-      matched: true,
-      url: 'https://api.example.test/v1',
-      method: 'POST',
-    })
-    const brief = await handleMcpRequest(
-      { method: 'tools/call', params: { name: 'ego_header_spaces', arguments: { brief: true } } },
-      { hostsDir: tmpDir }
-    )
-    assert.ok(!brief.content[0].text.includes('private-value'))
-    assert.deepEqual(JSON.parse(brief.content[0].text).instances[0].authorizedSpaces[0].checkedHeaders, ['x-tt-env'])
-    const paused = await handleMcpRequest(
-      {
-        method: 'tools/call',
-        params: { name: 'ego_header_pause', arguments: { space: '101', paused: false, expectedRev: 3 } },
-      },
-      { hostsDir: tmpDir }
-    )
-    assert.deepEqual(JSON.parse(paused.content[0].text), { space: 101, paused: false, expectedRev: 3 })
-    const callRes = await handleMcpRequest(
-      {
-        method: 'tools/call',
-        params: {
-          name: 'ego_header_set',
-          arguments: { space: '101', headers: [{ name: 'x-tt-env', value: 'ppe_fix' }] },
-        },
-      },
-      { hostsDir: tmpDir }
-    )
-    const parsed = JSON.parse(callRes.content[0].text)
-    assert.equal(parsed.revision, 4)
-    assert.deepEqual(parsed.changed, ['x-tt-env=ppe_fix'])
+    assert.equal(setRes.revision, 4)
+    assert.deepEqual(setRes.changed, ['x-tt-env=ppe_fix'])
   } finally {
     host.cleanup()
     fs.rmSync(tmpDir, { recursive: true, force: true })
@@ -224,13 +158,7 @@ test('routes only to a unique instance and surfaces ambiguity before a write', a
   })
   assert.deepEqual(writes, [])
   await sendBridgeCommand('headers.set', { space: '2' }, { hostsDir })
-  await handleMcpRequest(
-    {
-      method: 'tools/call',
-      params: { name: 'ego_header_set', arguments: { instancePid: 2, space: 'same', headers: [] } },
-    },
-    { hostsDir }
-  )
+  await sendBridgeCommand('headers.set', { space: 'same', headers: [] }, { hostsDir, instancePid: 2 })
   assert.deepEqual(writes, [
     [2, 2],
     [2, 2],
@@ -239,7 +167,6 @@ test('routes only to a unique instance and surfaces ambiguity before a write', a
   await sendBridgeCommand('headers.set', { space: '2' }, { hostsDir, instancePid: 2 })
   assert.deepEqual(lists, [])
   assert.deepEqual(writes.at(-1), [2, 2])
-  // A legacy host can interpret missing numeric IDs as aliases. Require a read-only lookup.
   await assert.rejects(sendBridgeCommand('headers.set', { space: '2' }, { hostsDir, instancePid: 1 }), {
     code: 'NEEDS_USER_GRANT',
   })
@@ -247,11 +174,11 @@ test('routes only to a unique instance and surfaces ambiguity before a write', a
   assert.equal(writes.length, 3)
 })
 
-test('native handshake returns the same absolute launch config as mcp-config', async (t) => {
-  const { execFileSync } = await import('node:child_process')
-  const hostsDir = fs.mkdtempSync('/tmp/egoh-config-')
-  const stdin = new PassThrough(),
-    stdout = new PassThrough()
+test('native handshake returns hello_ack with pid and socket EOF fails fast', async (t) => {
+  const net = await import('node:net')
+  const hostsDir = fs.mkdtempSync('/tmp/egoh-handshake-')
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
   const host = startNativeHost({ stdin, stdout, hostsDir })
   t.after(() => {
     host.cleanup()
@@ -260,43 +187,17 @@ test('native handshake returns the same absolute launch config as mcp-config', a
   await new Promise((resolve) => host.server.once('listening', resolve))
   const response = new Promise((resolve) => createNativeMessageReader(stdout, resolve))
   writeNativeMessage(stdin, { type: 'hello' })
-  const expected = JSON.parse(
-    execFileSync(process.execPath, ['native/bin/ego-header.mjs', 'mcp-config'], { encoding: 'utf8' })
-  )
-  assert.deepEqual((await response).mcpConfig, expected)
-  assert.ok(path.isAbsolute(expected.mcpServers['ego-header'].command))
-})
+  const ack = await response
+  assert.equal(ack.type, 'hello_ack')
+  assert.equal(typeof ack.pid, 'number')
 
-test('MCP validates arguments strictly and socket EOF fails fast instead of waiting for timeout', async (t) => {
-  const net = await import('node:net')
-  const hostsDir = fs.mkdtempSync('/tmp/egoh-mcp-val-')
-  t.after(() => fs.rmSync(hostsDir, { recursive: true, force: true }))
-
-  // Fast-fail on abrupt EOF without waiting 1500ms
+  const eofDir = fs.mkdtempSync('/tmp/egoh-eof-')
+  t.after(() => fs.rmSync(eofDir, { recursive: true, force: true }))
   const eofServer = net.createServer((socket) => socket.end())
-  await new Promise((resolve) => eofServer.listen(path.join(hostsDir, '500.sock'), resolve))
+  await new Promise((resolve) => eofServer.listen(path.join(eofDir, '500.sock'), resolve))
   t.after(() => eofServer.close())
 
   const started = Date.now()
-  await assert.rejects(sendBridgeCommand('spaces.list', {}, { hostsDir }), { code: 'SOCKET_CLOSED' })
+  await assert.rejects(sendBridgeCommand('spaces.list', {}, { hostsDir: eofDir }), { code: 'SOCKET_CLOSED' })
   assert.ok(Date.now() - started < 800, 'EOF socket should reject immediately, not wait for 1500ms timeout')
-
-  // String instancePid & empty space rejected with INVALID_ARGUMENT
-  await assert.rejects(
-    handleMcpRequest(
-      { method: 'tools/call', params: { name: 'ego_header_spaces', arguments: { instancePid: '200' } } },
-      { hostsDir }
-    ),
-    { code: 'INVALID_ARGUMENT' }
-  )
-  await assert.rejects(
-    handleMcpRequest(
-      {
-        method: 'tools/call',
-        params: { name: 'ego_header_set', arguments: { space: '', headers: [{ name: 'x-tt-env', value: 'a' }] } },
-      },
-      { hostsDir }
-    ),
-    { code: 'INVALID_ARGUMENT' }
-  )
 })

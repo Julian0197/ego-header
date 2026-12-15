@@ -128,7 +128,7 @@ beforeEach(async () => {
   vi.resetModules()
   const { scheduleSync } = await import('../src/background/index')
   await snapshot()
-  await saveAgentPolicy({ enabled: true, allowAllWindows: true, blockedWindowIds: [] })
+  await saveAgentPolicy({ blockedWindowIds: [], allowedDomains: [] })
   const initial = await snapshot()
   // Mirror the live service worker's storage-backed window lookup.
   bridge = new NativeBridgeController({
@@ -147,30 +147,30 @@ beforeEach(async () => {
   })
 })
 
-it('denies foreign tabs before reading storage or cookies', async () => {
-  await expect(agent('site.summary', { tabId: 22 })).rejects.toThrow()
+it('rejects removed Agent site.summary command without reading storage or cookies', async () => {
+  await expect(agent('site.summary', { tabId: 22 })).rejects.toThrow(/未知命令/)
   expect(read).not.toHaveBeenCalled()
   expect(chrome.cookies.getAll).not.toHaveBeenCalled()
 })
-it('discards a result if the tab moved during collection', async () => {
-  read.mockImplementationOnce(async () => {
-    tabs[0].windowId = 2
-    return []
-  })
-  await expect(agent('site.summary')).rejects.toThrow()
+it('redacts sensitive header values on both read surfaces while allowing non-sensitive custom headers', async () => {
+  await patch(1, { headers: [header('Authorization', 'Bearer SECRET_MARKER'), header('x-fe-env', 'ppe_fe')] })
+  for (const cmd of ['spaces.list', 'headers.get']) {
+    const out = JSON.stringify(await agent(cmd))
+    expect(out).not.toContain('SECRET_MARKER')
+    expect(out).toContain('ppe_fe')
+  }
 })
-it('returns only storage metadata, including when values are nested', async () => {
-  const result = await agent('site.summary')
-  expect(result).toMatchObject({ localStorageKeys: [{ key: 'user', size: 25 }] })
-  expect(JSON.stringify(result)).not.toMatch(/MARKER|valuePreview/)
-})
-it('filters non-allowlisted values on both read surfaces', async () => {
-  await patch(1, { headers: [header('x-private', 'MARKER')] })
-  for (const cmd of ['spaces.list', 'headers.get']) expect(JSON.stringify(await agent(cmd))).not.toContain('MARKER')
-})
-it('treats empty header lists as deny-all', async () => {
-  await saveAgentPolicy({ allowedHeaders: [] })
-  await expect(agent('headers.set', { headers: [header('x-tt-env')] })).rejects.toThrow()
+it('blocks sensitive headers on write while allowing arbitrary non-sensitive headers directly', async () => {
+  for (const name of ['Authorization', 'cookie', 'X-Auth-Token', 'x-api-key'])
+    await expect(agent('headers.set', { headers: [header(name, 'secret')] })).rejects.toMatchObject({
+      code: 'SENSITIVE_HEADER_BLOCKED',
+    })
+  const res = (await agent('headers.set', { headers: [header('x-fe-env', 'ppe_custom')] })) as {
+    filter: { mode: string }
+    ruleState: string
+  }
+  expect(res.filter.mode).toBe('all')
+  expect(res.ruleState).toBe('installed')
 })
 it('does not expand protected rows, unpause them or discard them via presets', async () => {
   await patch(1, { headers: [header('Cookie')], filter: filter('a.test'), paused: true })
@@ -183,20 +183,19 @@ it('respects a configured domain policy', async () => {
   await saveAgentPolicy({ allowedDomains: ['a.test'] })
   await expect(agent('headers.set', { headers: [header('x-tt-env')], domains: ['b.test'] })).rejects.toThrow()
 })
-it('only undoes the latest agent edit with current grants', async () => {
+it('only undoes the latest agent edit', async () => {
   await patch(1, { headers: [header('x-private')] })
   await patch(1, { headers: [] })
   await expect(agent('undo')).rejects.toThrow()
   const first = (await agent('headers.set', { headers: [header('x-tt-env')] })) as { undoId: string }
   await agent('headers.set', { headers: [header('x-use-ppe')] })
   await expect(agent('undo', { undoId: first.undoId })).rejects.toThrow()
-  await saveAgentPolicy({ allowedHeaders: ['x-tt-env'] })
-  await expect(agent('undo')).rejects.toThrow()
+  await expect(agent('undo')).resolves.toMatchObject({ revision: 5 })
 })
-it('defaults to all open windows enabled, migrates legacy policy, and clears stale locks on close and session reset', async () => {
+it('defaults to all open windows enabled and clears stale locks on close and session reset', async () => {
   await chrome.storage.local.set({ [STORAGE_KEYS.AGENT_POLICY]: { enabled: false, allowedWindowIds: [1] } })
   await chrome.storage.session.clear()
-  expect(await getAgentPolicy()).toMatchObject({ enabled: true, allowAllWindows: true, blockedWindowIds: [] })
+  expect(await getAgentPolicy()).toEqual({ blockedWindowIds: [], allowedDomains: [] })
   await request({ type: 'SET_SPACE_ACCESS', windowId: 1, allowed: false })
   expect((await getAgentPolicy()).blockedWindowIds).toEqual([1])
   tabs.shift()
@@ -204,7 +203,7 @@ it('defaults to all open windows enabled, migrates legacy policy, and clears sta
   expect((await getAgentPolicy()).blockedWindowIds).toEqual([])
   await request({ type: 'SET_SPACE_ACCESS', windowId: 2, allowed: false })
   await chrome.storage.session.clear()
-  expect(await getAgentPolicy()).toMatchObject({ enabled: true, allowAllWindows: true, blockedWindowIds: [] })
+  expect(await getAgentPolicy()).toEqual({ blockedWindowIds: [], allowedDomains: [] })
 })
 it('serializes read-modify-write across windows and undo stacks', async () => {
   await Promise.all([patch(1, { paused: true }), patch(2, { paused: true })])
@@ -670,7 +669,7 @@ it('pauses and resumes with optimistic locking, without changing filters or row 
   await agent('undo')
   expect(rules).toHaveLength(0)
   await patch(1, { headers: [header('Cookie')] })
-  await expect(agent('headers.pause', { paused: false })).rejects.toThrow(/白名单/)
+  await expect(agent('headers.pause', { paused: false })).rejects.toThrow(/敏感请求头/)
   await patch(1, { headers: [], responseHeaders: [header('x-test')] })
   await expect(agent('headers.pause', { paused: false })).rejects.toThrow()
 })
@@ -731,12 +730,12 @@ it('allows all open Spaces by default and supports locking/unlocking individual 
     onDisconnect: { addListener: vi.fn() },
   }))
   Object.assign(chrome.runtime, { connectNative })
-  await saveAgentPolicy({ enabled: true, allowAllWindows: true, blockedWindowIds: [], allowedHeaders: ['x-a'] })
+  await saveAgentPolicy({ blockedWindowIds: [] })
   const access = (windowId: number, allowed: boolean) => request({ type: 'SET_SPACE_ACCESS', windowId, allowed })
   const initial = await snapshot()
   expect(initial.spaces.map((s) => s.agentAllowed)).toEqual([true, true])
   const locked = await access(2, false)
-  expect(locked.agentPolicy).toMatchObject({ enabled: true, blockedWindowIds: [2], allowedHeaders: ['x-a'] })
+  expect(locked.agentPolicy).toEqual({ blockedWindowIds: [2], allowedDomains: [] })
   expect(locked.spaces.map((s) => s.agentAllowed)).toEqual([true, false])
   const unlocked = await access(2, true)
   expect(unlocked.agentPolicy.blockedWindowIds).toEqual([])
@@ -744,26 +743,7 @@ it('allows all open Spaces by default and supports locking/unlocking individual 
   expect(disconnect).not.toHaveBeenCalled()
 })
 
-it('keeps custom headers opt-in and blocks sensitive names and malformed input', async () => {
-  const allow = (name: string, allowed = true) => request({ type: 'SET_HEADER_ACCESS', name, allowed })
-  await saveAgentPolicy({ allowedHeaders: [] })
-  for (const name of ['Authorization', 'cookie', 'X-Auth-Token', 'invalid name', ''])
-    await expect(allow(name)).rejects.toThrow()
-  await expect(agent('headers.set', { headers: [header('x-fe-env')] })).rejects.toThrow()
-  await Promise.all([allow(' X-FE-Env '), allow('x-tt-env')])
-  expect(await getAgentPolicy()).toMatchObject({
-    enabled: true,
-    allowAllWindows: true,
-    allowedHeaders: ['x-fe-env', 'x-tt-env'],
-  })
-  await agent('headers.set', { headers: [header('x-fe-env')] })
-  await allow('x-fe-env', false)
-  expect(await agent('headers.get')).toMatchObject({ headers: [{ name: 'x-fe-env', value: '[REDACTED]' }] })
-  expect((await getBindings())[1].headers[0].value).toBe('fixture')
-  expect((await getAgentPolicy()).allowedHeaders).toEqual(['x-tt-env'])
-})
-
-it('keeps bridge connected in default-open mode when a Space closes and omits host details from UI snapshots', async () => {
+it('keeps bridge connected when a Space closes and omits host details from UI snapshots', async () => {
   const disconnect = vi.fn()
   let receive!: (msg: unknown) => void
   Object.assign(chrome.runtime, {
@@ -779,11 +759,11 @@ it('keeps bridge connected in default-open mode when a Space closes and omits ho
     }),
   })
   await request({ type: 'RECONNECT_BRIDGE' })
-  receive({ type: 'hello_ack', pid: 777, mcpConfig: { secret: 'not-for-the-dashboard' } })
+  receive({ type: 'hello_ack', pid: 777 })
   expect((await snapshot()).bridgeStatus).toEqual({ connected: true, failed: false })
   tabs.shift()
   const next = await snapshot()
-  expect(next.agentPolicy).toMatchObject({ enabled: true, allowAllWindows: true, blockedWindowIds: [] })
+  expect(next.agentPolicy).toEqual({ blockedWindowIds: [], allowedDomains: [] })
   expect(next.bridgeStatus.connected).toBe(true)
   expect(disconnect).not.toHaveBeenCalled()
 })
@@ -816,9 +796,9 @@ it('records recent window aliases and non-sensitive header values, never sensiti
   expect(JSON.stringify(snap.headerValueHistory)).not.toMatch(/SECRET/)
 })
 
-it('explains Space rules locally and redacts non-allowlisted request headers and all response headers', async () => {
+it('explains Space rules locally and redacts sensitive request headers and all response headers', async () => {
   await patch(1, {
-    headers: [header('x-tt-env', 'ppe_demo'), header('x-private', 'SECRET_REQ')],
+    headers: [header('x-tt-env', 'ppe_demo'), header('Authorization', 'Bearer SECRET_REQ')],
     responseHeaders: [header('x-resp-debug', 'SECRET_RESP')],
     filter: filter('a.test'),
   })
@@ -830,7 +810,7 @@ it('explains Space rules locally and redacts non-allowlisted request headers and
   expect(hit.matched).toBe(true)
   expect(hit.appliedRequestHeaders).toEqual([
     { name: 'x-tt-env', operation: 'set', value: 'ppe_demo' },
-    { name: 'x-private', operation: 'set', valueRedacted: true },
+    { name: 'Authorization', operation: 'set', valueRedacted: true },
   ])
   expect(hit.appliedResponseHeaders).toEqual([{ name: 'x-resp-debug', operation: 'set', valueRedacted: true }])
   expect(JSON.stringify(hit)).not.toMatch(/SECRET_REQ|SECRET_RESP/)
@@ -841,6 +821,25 @@ it('explains Space rules locally and redacts non-allowlisted request headers and
   }
   expect(miss.matched).toBe(false)
   expect(miss.reasons[0]).toContain('other.test')
+})
+
+it('supports atomic headers.set with --name and --group while protecting sensitive headers', async () => {
+  const res = (await agent('headers.set', {
+    headers: [header('x-use-ppe', '1'), header('x-fe-env', 'ppe_1215')],
+    name: '1215 工作台修复',
+    group: '1215 工作台修复',
+  })) as { alias: string; group: string; presetId: string; ruleState: string }
+  expect(res).toMatchObject({
+    alias: '1215 工作台修复',
+    group: '1215 工作台修复',
+    ruleState: 'installed',
+  })
+  const snap = await snapshot()
+  expect(snap.spaces[0].name).toBe('1215 工作台修复')
+  expect(snap.spaces[0].binding?.presetId).toBe(res.presetId)
+  expect(snap.spaces[0].binding?.filter.mode).toBe('all')
+  const createdGroup = snap.presets.find((p) => p.id === res.presetId)!
+  expect(createdGroup.headers.map((h) => h.name)).toEqual(['x-use-ppe', 'x-fe-env'])
 })
 
 it('allows Agent to rename a Space and save allowlisted headers as a named group without leaking protected headers', async () => {

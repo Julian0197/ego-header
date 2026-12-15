@@ -65,11 +65,7 @@ export interface UndoRecord {
 }
 
 export interface AgentPolicy {
-  enabled: boolean
-  allowAllWindows?: boolean
-  blockedWindowIds?: number[]
-  allowedWindowIds: number[]
-  allowedHeaders: string[]
+  blockedWindowIds: number[]
   allowedDomains: string[]
 }
 
@@ -224,7 +220,6 @@ export type RuntimeRequest =
   | { type: 'RELOAD_ACTIVE_TAB'; windowId: number }
   | { type: 'SNIFF_PAGE_DOMAINS'; tabId: number }
   | { type: 'SET_SPACE_ACCESS'; windowId: number; allowed: boolean }
-  | { type: 'SET_HEADER_ACCESS'; name: string; allowed: boolean }
   | { type: 'RECONNECT_BRIDGE' }
   | { type: 'GET_SITE_DATA'; tabId: number; windowId: number }
   | { type: 'SET_COOKIE'; target: SiteTarget; cookie: { name: string; value: string }; cookieKey?: string }

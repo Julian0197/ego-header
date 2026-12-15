@@ -606,8 +606,6 @@ it('lists every Space with header names only, and opens the requested editor', a
   expect(main.textContent).toContain('x-fe-env')
   expect(main.textContent).toContain('暂无 Header')
   expect(container.textContent).not.toMatch(/复制给 Agent|MCP|Native Host|桥接|CLI|PRIVATE|lane-/)
-  expect(Array.from(main.querySelectorAll('details label')).map((l) => l.textContent)).toContain('x-fe-env')
-  expect(main.querySelector('details')?.textContent).not.toContain('Cookie')
   await act(async () =>
     main.querySelector<HTMLButtonElement>('[aria-label="允许 Agent 操作 窗口2 · Space 2"]')!.click()
   )
@@ -623,15 +621,10 @@ it('lists every Space with header names only, and opens the requested editor', a
   expect(main.querySelectorAll('[role=switch]')).toHaveLength(4)
 })
 
-it('redirects old Agent links to the overview and grants only the selected header name', async () => {
-  const send = await dashboard('?view=agent&windowId=1')
-  const labels = container.querySelectorAll<HTMLLabelElement>('main details label')
-  const custom = Array.from(labels)
-    .find((l) => l.textContent === 'x-fe-env')!
-    .querySelector('input')!
-  expect(custom.checked).toBe(false)
-  await act(async () => custom.click())
-  expect(send).toHaveBeenLastCalledWith({ type: 'SET_HEADER_ACCESS', name: 'x-fe-env', allowed: true })
+it('redirects old Agent links to the overview cleanly', async () => {
+  await dashboard('?view=agent&windowId=1')
+  expect(container.querySelector('main')?.textContent).toContain('Space 总览')
+  expect(container.querySelector('main')?.textContent).not.toContain('Agent 可读写的请求头')
 })
 
 it('renders Chrome window terminology when windowTerm is 窗口 and allows toggling it', async () => {
@@ -796,7 +789,7 @@ it('shows Agent edit provenance in Dashboard Headers and setup guidance when bri
       .find((b) => b.textContent?.includes('全部 Space'))!
       .click()
   )
-  expect(container.textContent).toContain('Agent 可读写的请求头（2）')
+  expect(container.textContent).toContain('非敏感请求头')
   expect(container.querySelector('[role=alert]')?.textContent).toContain('pnpm run setup')
   expect(container.querySelector('[role=alert]')?.textContent).toContain('egoh doctor')
   const reconnect = Array.from(container.querySelectorAll<HTMLButtonElement>('main button')).find((b) =>

@@ -36,14 +36,8 @@ export const DNR_RESOURCE_TYPES = [
   'other',
 ] as chrome.declarativeNetRequest.ResourceType[]
 
-export const DEFAULT_AGENT_ALLOWED_HEADERS = ['x-use-ppe', 'x-tt-env', 'x-tt-stress', 'x-canary', 'x-traffic-env']
-
 export const DEFAULT_AGENT_POLICY: AgentPolicy = {
-  enabled: true,
-  allowAllWindows: true,
   blockedWindowIds: [],
-  allowedWindowIds: [],
-  allowedHeaders: [...DEFAULT_AGENT_ALLOWED_HEADERS],
   allowedDomains: [],
 }
 

@@ -4,18 +4,12 @@ import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { attachJsonLineReader, createNativeMessageReader, writeJsonLine, writeNativeMessage } from './protocol.mjs'
 
 const execFileAsync = promisify(execFile)
 export const MAX_NATIVE_MESSAGE_BYTES = 512 * 1024
 const legacyBrowserCache = new Map()
-
-export function mcpConfig() {
-  const binPath = fileURLToPath(new URL('../bin/ego-header.mjs', import.meta.url))
-  return { mcpServers: { 'ego-header': { command: process.execPath, args: [binPath, '--mcp'] } } }
-}
 
 export function getHostsDir() {
   return process.env.EGOHEADER_HOSTS_DIR || path.join(os.homedir(), '.ego-header', 'hosts')
@@ -128,7 +122,7 @@ export function startNativeHost({ stdin = process.stdin, stdout = process.stdout
       const outbound = {
         type: 'request',
         id,
-        actor: msg.actor === 'mcp' ? 'mcp' : 'cli',
+        actor: 'cli',
         cmd: msg.cmd,
         params: msg.params || {},
       }
@@ -175,7 +169,6 @@ export function startNativeHost({ stdin = process.stdin, stdout = process.stdout
       pid: process.pid,
       browserName: meta.browserName,
       socketPath,
-      mcpConfig: mcpConfig(),
     })
   }
 

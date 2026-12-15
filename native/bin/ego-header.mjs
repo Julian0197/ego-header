@@ -1,20 +1,16 @@
 #!/usr/bin/env node
-import fs from 'node:fs'
 import { parseArgs } from 'node:util'
 import { doctor, printDoctor, setup } from '../lib/setup.mjs'
 import { guide, version } from '../lib/guide.mjs'
 import { RESOLVED_HOST, resolveEgoSpace } from '../lib/ego-space.mjs'
 import { installNativeHost } from '../install-host.mjs'
 import { briefSpaces, sendBridgeCommand as sendCommand } from '../lib/client.mjs'
-import { MAX_NATIVE_MESSAGE_BYTES, startNativeHost, mcpConfig } from '../lib/host.mjs'
-import { startMcpServer } from '../lib/mcp.mjs'
+import { startNativeHost } from '../lib/host.mjs'
 
 const args = process.argv.slice(2)
 
 if (args[0] === '--host') {
   startNativeHost()
-} else if (args[0] === '--mcp') {
-  startMcpServer()
 } else {
   runCli(args).catch((err) => {
     const out = { ok: false, code: err.code || 'CLI_ERROR', error: err.message || String(err) }
@@ -32,27 +28,23 @@ function printHelp() {
 
 Usage (可用 --instance <PID> 指定实例，写操作必须指定 --space 或 --ego-space，并可用 --rev <版本号> 防止并发覆盖):
   egoh setup                                             安装 CLI、Skill、Native Host 并检查连接
-  egoh doctor [--json]                                   检查安装、连接和授权数量
+  egoh doctor [--json]                                   检查安装与浏览器桥接状态
   egoh skill                                             输出当前版本的 Agent 指南
-  egoh resolve --ego-space <taskId>                      核对 Ego Lite Task Space 与授权窗口
+  egoh resolve --ego-space <taskId>                      核对 Ego Lite Task Space 对应的窗口
   操作窗口时可用 --ego-space <taskId> 代替 --space，不自动接管窗口。
-  ego-header spaces [--brief] [--json]                              列出所有已授权的在线 Space
-  ego-header get [--space <id|alias>] [--json]            查看指定 Space 的 Header 配置
-  ego-header explain [--space <id|alias>] <url> [--method GET] [--type main_frame] [--tab ID]
-                                                          本地干跑诊断某请求是否会命中当前窗口规则
-  ego-header use [--space <id|alias>] <preset|off>        切换组或解除绑定
-  ego-header pause|resume [--space <id|alias>]            暂停或恢复，保留输入与勾选
-  ego-header set [--space <id|alias>] key=val [...]       设置一个或多个白名单 Header
-  ego-header unset [--space <id|alias>] key [...]         移除一个或多个白名单 Header
-  ego-header rename [--space <id|alias>] <name>           为目标 Space 命名（便于人类识别与复验）
-  ego-header save-group [--space <id|alias>] <name>       将当前 Space 的白名单 Header 保存为命名分组
-  ego-header apply-file [--space <id|alias>] <file.json>  从声明式 JSON 文件应用配置
-  ego-header open [--space <id|alias>] <url> [--active]   先装规则再受控打开页面
-  ego-header undo [--space <id|alias>] [--ref <undoId>]   撤销上一次变更
-  ego-header site [--space <id|alias>] [--json]           查看脱敏站点数据摘要
-  ego-header install-host [--extension-id <id>]           注册 Native Messaging Host (ego lite + Chrome)
-  ego-header mcp-config                                   打印 MCP Server JSON 配置
-  ego-header --mcp                                        以 MCP stdio 模式启动
+  egoh spaces [--brief] [--json]                         列出所有在线 Space
+  egoh get [--space <id|alias>] [--json]                 查看指定 Space 的 Header 配置
+  egoh explain [--space <id|alias>] <url> [--method GET] [--type main_frame] [--tab ID]
+                                                         本地干跑诊断某请求是否会命中当前窗口规则
+  egoh set [--space <id|alias>] key=val [...] [--domain <host|all>] [--name <别名>] [--group <分组名>]
+                                                         设置非敏感 Header（可一步命名 Space 并保存分组）
+  egoh unset [--space <id|alias>] key [...]              移除一个或多个非敏感 Header
+  egoh rename [--space <id|alias>] <name>                为目标 Space 命名（便于人类识别与复验）
+  egoh save-group [--space <id|alias>] <name>            将当前 Space 的非敏感 Header 保存为命名分组
+  egoh use [--space <id|alias>] <preset|off>             切换组或解除绑定
+  egoh pause|resume [--space <id|alias>]                 暂停或恢复，保留输入与勾选
+  egoh undo [--space <id|alias>] [--ref <undoId>]        撤销上一次变更
+  egoh install-host [--extension-id <id>]                注册 Native Messaging Host (Ego Lite + Chrome)
 `)
 }
 
@@ -75,22 +67,18 @@ async function runCli([cmd, ...args]) {
     setup: { 'extension-id': string },
     doctor: { 'extension-id': string },
     skill: {},
-    'mcp-config': {},
     'install-host': { 'extension-id': string },
     spaces: { ...instance, brief: boolean },
     resolve: { ...instance, 'ego-space': string },
     get: target,
     explain: { ...target, url: string, method: string, type: string, tab: string },
-    site: target,
     pause: change,
     resume: change,
     use: { ...change, preset: string },
-    set: { ...change, domain: { ...string, multiple: true } },
+    set: { ...change, domain: { ...string, multiple: true }, name: string, group: string, color: string },
     unset: change,
     rename: { ...change, name: string },
     'save-group': { ...change, name: string, color: string },
-    'apply-file': change,
-    open: { ...change, url: string, active: boolean },
     undo: { ...change, ref: string },
   }
   if (!Object.hasOwn(options, cmd)) throw new Error(`未知子命令 ${cmd}，运行 egoh --help 查看帮助`)
@@ -109,11 +97,10 @@ async function runCli([cmd, ...args]) {
   const rawSpace = v['ego-space']
   if (rawSpace !== undefined && v.space !== undefined) throw new Error('--space 和 --ego-space 只能选一个')
   if (v.space !== undefined && !v.space.trim()) throw new Error('--space 不能为空')
-  if (!['set', 'unset', 'use', 'open', 'apply-file', 'explain', 'rename', 'save-group'].includes(cmd) && items.length)
+  if (!['set', 'unset', 'use', 'explain', 'rename', 'save-group'].includes(cmd) && items.length)
     throw new Error(`${cmd} 不接受额外参数`)
   if (cmd === 'skill') return console.log(guide())
   if (cmd === 'install-host') return print({ ok: true, ...installNativeHost({ extensionId: v['extension-id'] }) })
-  if (cmd === 'mcp-config') return print(mcpConfig())
   if (cmd === 'setup' || cmd === 'doctor') {
     const extOpts = v['extension-id'] !== undefined ? { extensionId: v['extension-id'] } : undefined
     if (cmd === 'setup') setup(extOpts)
@@ -189,7 +176,17 @@ async function runCli([cmd, ...args]) {
         const sep = item.indexOf('=')
         return { name: item.slice(0, sep), value: item.slice(sep + 1) }
       })
-      return print(await send('headers.set', { space, headers, domains: v.domain, expectedRev }))
+      return print(
+        await send('headers.set', {
+          space,
+          headers,
+          domains: v.domain,
+          name: v.name,
+          group: v.group,
+          color: v.color,
+          expectedRev,
+        })
+      )
     }
     case 'unset': {
       if (!items.length) throw new Error('请提供要移除的 Header 名称')
@@ -199,22 +196,7 @@ async function runCli([cmd, ...args]) {
       return print(await send('space.rename', { space, name: one(v.name), expectedRev }))
     case 'save-group':
       return print(await send('groups.save', { space, name: one(v.name), color: v.color, expectedRev }))
-    case 'apply-file': {
-      const filePath = one()
-      const stat = fs.statSync(filePath)
-      if (stat.size > MAX_NATIVE_MESSAGE_BYTES) {
-        throw Object.assign(
-          new Error(`配置文件超过 ${Math.floor(MAX_NATIVE_MESSAGE_BYTES / 1024)} KiB 上限，已拒绝发送`),
-          { code: 'PAYLOAD_TOO_LARGE' }
-        )
-      }
-      return print(await send('headers.applyFile', { space, content: fs.readFileSync(filePath, 'utf8'), expectedRev }))
-    }
-    case 'open':
-      return print(await send('open', { space, url: one(v.url), active: v.active === true, expectedRev }))
     case 'undo':
       return print(await send('undo', { space, undoId: v.ref, expectedRev }))
-    case 'site':
-      return print(await send('site.summary', { space }))
   }
 }

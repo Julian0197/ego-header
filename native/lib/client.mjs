@@ -9,10 +9,8 @@ export const WRITE_COMMANDS = new Set([
   'headers.pause',
   'headers.set',
   'headers.unset',
-  'headers.applyFile',
   'space.rename',
   'groups.save',
-  'open',
   'undo',
 ])
 
@@ -111,7 +109,6 @@ async function listInstance(host, actor) {
         totalOpenSpaces: 0,
         authorizedSpaces: [],
         presets: [],
-        allowedHeaders: [],
       }
     }
     if (result.code === 'NEEDS_USER_GRANT') return null
@@ -130,7 +127,7 @@ async function listInstance(host, actor) {
 async function resolveSpace(hosts, actor, space, instancePid, cmd) {
   if (WRITE_COMMANDS.has(cmd) && (space === undefined || space === null || !String(space).trim())) {
     throw Object.assign(
-      new Error('写入操作必须显式指定目标窗口（--space / --ego-space 或 MCP 的 space 参数），请先用 spaces 查看'),
+      new Error('写入操作必须显式指定目标窗口（--space 或 --ego-space），请先用 egoh spaces 查看'),
       { code: 'MISSING_SPACE' }
     )
   }
@@ -209,7 +206,6 @@ export async function sendBridgeCommand(cmd, params = {}, options = {}) {
         (r.authorizedSpaces || []).map((s) => ({ ...s, instancePid: r.instancePid }))
       ),
       presets: results.find((r) => !r.agentDisabled)?.presets || [],
-      allowedHeaders: results.find((r) => !r.agentDisabled)?.allowedHeaders || [],
     }
   }
 

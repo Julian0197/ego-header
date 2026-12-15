@@ -30,7 +30,6 @@ import {
   importPresetRecords,
   pruneStaleWindows,
   setSpaceAccess,
-  setHeaderAccess,
   setWindowTerm,
   savePresetRecord,
 } from './state'
@@ -504,11 +503,6 @@ async function handleRequest(msg: RuntimeRequest): Promise<unknown> {
     case 'SET_SPACE_ACCESS':
       await setSpaceAccess(msg.windowId, msg.allowed)
       await bridge.ensureConnection()
-      broadcastStateChanged()
-      return buildSnapshot()
-
-    case 'SET_HEADER_ACCESS':
-      await setHeaderAccess(msg.name, msg.allowed)
       broadcastStateChanged()
       return buildSnapshot()
 

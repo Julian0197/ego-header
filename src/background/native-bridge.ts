@@ -2,12 +2,8 @@ import { isSensitiveHeaderName, validateHeaderRow } from '../shared/compiler'
 import { explainSpaceRequest } from '../shared/explain'
 import { LANE_COLORS, NATIVE_HOST_NAME, deriveShortName, makeId } from '../shared/constants'
 import { currentGroup, isUserGroup, spaceLabel, switchGroupPatch } from '../shared/groups'
-import { parseImportJson } from '../shared/import-export'
-import { redactSiteSummaryForAgent } from '../shared/storage-utils'
-import type { AgentPolicy, BridgeStatus, SpaceSummary } from '../shared/types'
-import { allowedDomain, allowedHeader, isWindowAllowed } from './policy'
-import { controlledOpenUrl, normalizeHttpUrl } from './controlled-open'
-import { readSiteData } from './site-data'
+import type { AgentPolicy, BridgeStatus, DomainFilter, HeaderRow, SpaceBinding, SpaceSummary } from '../shared/types'
+import { allowedHeader, isWindowAllowed } from './policy'
 import {
   appendAudit,
   changeSpace,
@@ -22,7 +18,7 @@ import {
 
 export interface NativeCommandEnvelope {
   id: string
-  actor?: 'cli' | 'mcp'
+  actor?: 'cli'
   cmd: string
   params?: Record<string, unknown>
 }
@@ -50,11 +46,6 @@ export class NativeBridgeController {
   }
 
   async ensureConnection(): Promise<void> {
-    const policy = await getAgentPolicy()
-    if (!policy.enabled) {
-      this.disconnect()
-      return
-    }
     if (this.port) return
     this.connectNow()
   }
@@ -119,8 +110,6 @@ export class NativeBridgeController {
   }
 
   private async scheduleReconnect(): Promise<void> {
-    const policy = await getAgentPolicy()
-    if (!policy.enabled) return
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     const delay = this.backoffMs
     this.backoffMs = Math.min(this.backoffMs * 2, 30_000)
@@ -142,7 +131,7 @@ export class NativeBridgeController {
   private async handleIncoming(raw: unknown): Promise<void> {
     if (!raw || typeof raw !== 'object') return
     const msg = raw as Record<string, unknown>
-    if (msg.type === 'hello_ack' && typeof msg.pid === 'number' && msg.mcpConfig) {
+    if (msg.type === 'hello_ack' && typeof msg.pid === 'number') {
       this.connected = true
       this.lastError = null
       this.backoffMs = 2000
@@ -162,7 +151,7 @@ export class NativeBridgeController {
 
     const envelope: NativeCommandEnvelope = {
       id: msg.id,
-      actor: msg.actor === 'mcp' ? 'mcp' : 'cli',
+      actor: 'cli',
       cmd: msg.cmd,
       params: (msg.params && typeof msg.params === 'object' ? msg.params : {}) as Record<string, unknown>,
     }
@@ -223,18 +212,69 @@ export class NativeBridgeController {
     })
   }
 
-  private assertHeaderAllowed(name: string, allowedHeaders: string[]): void {
+  private assertHeaderAllowed(name: string): void {
     const lower = name.trim().toLowerCase()
     if (isSensitiveHeaderName(lower)) {
       const e = new Error(`安全策略禁止 Agent 操作敏感 Header: ${name}`)
       ;(e as { code?: string }).code = 'SENSITIVE_HEADER_BLOCKED'
       throw e
     }
-    if (!allowedHeaders.includes(lower)) {
-      const e = new Error(`Header "${name}" 不在 Agent 白名单内（允许: ${allowedHeaders.join(', ')}）`)
-      ;(e as { code?: string }).code = 'HEADER_NOT_ALLOWED'
-      throw e
+  }
+
+  private validateSpaceName(raw: unknown): string {
+    const name = String(raw ?? '').trim()
+    if (!name) throw Object.assign(new Error('Space 名称不能为空'), { code: 'INVALID_ARGUMENT' })
+    if (/^\d+$/.test(name))
+      throw Object.assign(new Error('纯数字用于窗口 ID，名称请加上文字'), { code: 'INVALID_ARGUMENT' })
+    if (name.length > 36) throw Object.assign(new Error('Space 名称不能超过 36 个字符'), { code: 'INVALID_ARGUMENT' })
+    return name
+  }
+
+  private async upsertSafeGroup(
+    rawName: unknown,
+    headers: HeaderRow[],
+    filter: DomainFilter,
+    fallbackColor: string | undefined,
+    rawColor: unknown
+  ): Promise<{ presetId: string; name: string; shortName: string; color: string; savedHeaders: string[] }> {
+    const name = String(rawName ?? '').trim()
+    if (!name || name === '默认组')
+      throw Object.assign(new Error('请提供有效的分组名称（不能为「默认组」）'), { code: 'INVALID_ARGUMENT' })
+    if (name.length > 36) throw Object.assign(new Error('分组名称不能超过 36 个字符'), { code: 'INVALID_ARGUMENT' })
+    if (filter.rules?.some((r) => r.type === 'tab')) {
+      throw Object.assign(new Error('标签过滤仅本次会话有效，无法保存到分组'), { code: 'INVALID_ARGUMENT' })
     }
+    const safeHeaders = headers.filter((h) => allowedHeader(h.name))
+    if (!safeHeaders.length) {
+      throw Object.assign(new Error('当前 Space 没有可保存的非敏感 Header'), { code: 'INVALID_ARGUMENT' })
+    }
+    const presets = await getPresets()
+    const existing = presets.filter(isUserGroup).find((pr) => pr.name.toLowerCase() === name.toLowerCase())
+    if (existing) {
+      const hasProtected =
+        existing.headers.some((h) => !allowedHeader(h.name)) || (existing.responseHeaders?.length ?? 0) > 0
+      if (hasProtected) {
+        throw Object.assign(new Error(`分组「${existing.name}」包含敏感请求头或响应规则，Agent 不能覆盖`), {
+          code: 'SENSITIVE_HEADER_BLOCKED',
+        })
+      }
+    }
+    const color =
+      typeof rawColor === 'string' && /^#[0-9a-f]{6}$/i.test(rawColor.trim())
+        ? rawColor.trim()
+        : (existing?.color ?? fallbackColor ?? LANE_COLORS[0].hex)
+    const shortName = existing?.shortName ?? deriveShortName(name)
+    const presetId = existing?.id ?? makeId('preset')
+    await savePresetRecord({
+      id: presetId,
+      name,
+      shortName,
+      color,
+      headers: safeHeaders.map((h) => ({ ...h })),
+      responseHeaders: [],
+      filter,
+    })
+    return { presetId, name, shortName, color, savedHeaders: safeHeaders.map((h) => h.name) }
   }
 
   executeAgentCommand(env: NativeCommandEnvelope): Promise<unknown> {
@@ -243,12 +283,6 @@ export class NativeBridgeController {
 
   private async runCommand(env: NativeCommandEnvelope): Promise<unknown> {
     const policy = await getAgentPolicy()
-    if (!policy.enabled) {
-      const e = new Error('Agent 访问已关闭，请在管理页总览中为目标窗口开启「允许 Agent」')
-      ;(e as { code?: string }).code = 'AGENT_DISABLED'
-      throw e
-    }
-
     const p = env.params || {}
     const actor = env.actor || 'cli'
 
@@ -273,7 +307,7 @@ export class NativeBridgeController {
             ruleInstalled: s.ruleInstalled,
             activeTabOrigin: s.activeTabOrigin,
             headers: (s.binding?.headers || [])
-              .filter((h) => allowedHeader(h.name, policy))
+              .filter((h) => allowedHeader(h.name))
               .map((h) => ({ name: h.name, value: h.value, enabled: h.enabled, operation: h.operation })),
             filter: s.binding?.filter || null,
           }
@@ -287,7 +321,6 @@ export class NativeBridgeController {
           shortName: pr.shortName,
           domains: pr.filter.mode === 'all' ? ['*'] : pr.filter.domains,
         })),
-        allowedHeaders: policy.allowedHeaders.filter((name) => allowedHeader(name, policy)),
       }
     }
 
@@ -311,7 +344,7 @@ export class NativeBridgeController {
         filter: target.binding?.filter || null,
         headers: (target.binding?.headers || []).map((h) => ({
           name: h.name,
-          value: allowedHeader(h.name, policy) ? h.value : '[REDACTED]',
+          value: allowedHeader(h.name) ? h.value : '[REDACTED]',
           enabled: h.enabled,
           operation: h.operation,
         })),
@@ -335,7 +368,7 @@ export class NativeBridgeController {
           resourceType,
           tabId,
           formatHeader: (row, kind) =>
-            kind === 'request' && allowedHeader(row.name, policy)
+            kind === 'request' && allowedHeader(row.name)
               ? { name: row.name, operation: row.operation, ...(row.operation === 'set' ? { value: row.value } : {}) }
               : { name: row.name, operation: row.operation, ...(row.operation === 'set' ? { valueRedacted: true } : {}) },
         }),
@@ -422,7 +455,7 @@ export class NativeBridgeController {
 
       for (const item of updates) {
         const name = String(item.name || '').trim()
-        this.assertHeaderAllowed(name, policy.allowedHeaders)
+        this.assertHeaderAllowed(name)
         const key = name.toLowerCase()
         if (env.cmd === 'headers.set') {
           const value = String(item.value ?? '')
@@ -448,24 +481,44 @@ export class NativeBridgeController {
         }
       }
 
-      // Optional domain update if explicitly passed
-      let nextFilter = current?.filter || { mode: 'domains' as const, domains: [] as string[] }
+      // Optional domain update if explicitly passed; fresh Space defaults to all sites (just like Popup)
+      let nextFilter: DomainFilter =
+        current?.filter ||
+        (policy.allowedDomains.length
+          ? { mode: 'domains', domains: [...policy.allowedDomains] }
+          : { mode: 'all', domains: [] })
       if (Array.isArray(p.domains) && p.domains.length > 0) {
-        nextFilter = { ...nextFilter, mode: 'domains', domains: p.domains.map(String) }
-      } else if (!current && env.cmd === 'headers.set' && target.activeTabOrigin) {
-        // Scope only a new binding to the active site. Preserve existing filters, even empty ones.
-        try {
-          nextFilter = { ...nextFilter, mode: 'domains', domains: [new URL(target.activeTabOrigin).hostname] }
-        } catch {
-          // ignore
+        const rawDomains = p.domains.map((d) => String(d).trim()).filter(Boolean)
+        if (rawDomains.length === 1 && (rawDomains[0] === '*' || rawDomains[0].toLowerCase() === 'all')) {
+          nextFilter = { ...nextFilter, mode: 'all', domains: [] }
+        } else {
+          nextFilter = { ...nextFilter, mode: 'domains', domains: rawDomains }
         }
       }
 
+      // Optional atomic Space rename + named group save on `headers.set`
+      let nextAlias = spaceLabel(target)
+      if (env.cmd === 'headers.set' && p.name !== undefined) {
+        nextAlias = this.validateSpaceName(p.name)
+      }
+      let savedGroup: Awaited<ReturnType<NativeBridgeController['upsertSafeGroup']>> | null = null
+      if (env.cmd === 'headers.set' && p.group !== undefined) {
+        savedGroup = await this.upsertSafeGroup(p.group, nextHeaders, nextFilter, current?.color, p.color)
+      }
+      if (env.cmd === 'headers.set' && p.name !== undefined) {
+        await renameWindow(target.windowId, nextAlias)
+      }
+
+      const patch: Partial<SpaceBinding> = {
+        headers: nextHeaders,
+        filter: nextFilter,
+        ...(savedGroup ? { presetId: savedGroup.presetId, shortName: savedGroup.shortName, color: savedGroup.color } : {}),
+      }
       const { binding, undo, revision, ruleState, coveredTabs } = await changeSpace(
         target.windowId,
         {
-          patch: { headers: nextHeaders, filter: nextFilter },
-          summary: `${env.cmd === 'headers.set' ? '设置' : '移除'} ${changedNames.join(', ')}`,
+          patch,
+          summary: `${env.cmd === 'headers.set' ? '设置' : '移除'} ${changedNames.join(', ')}${savedGroup ? ` · 保存组「${savedGroup.name}」` : ''}`,
         },
         'agent',
         this.callbacks.syncRules
@@ -474,8 +527,8 @@ export class NativeBridgeController {
         actor,
         action: env.cmd,
         windowId: target.windowId,
-        spaceAlias: spaceLabel(target),
-        summary: changedNames.join(', '),
+        spaceAlias: nextAlias,
+        summary: `${changedNames.join(', ')}${savedGroup ? ` · 分组「${savedGroup.name}」` : ''}`,
         ok: true,
         undoId: undo.id,
       })
@@ -483,9 +536,10 @@ export class NativeBridgeController {
 
       return {
         windowId: target.windowId,
-        alias: spaceLabel(target),
+        alias: nextAlias,
         revision,
         changed: changedNames,
+        ...(savedGroup ? { presetId: savedGroup.presetId, group: savedGroup.name } : {}),
         paused: binding?.paused ?? false,
         filter: binding?.filter,
         ruleState,
@@ -495,58 +549,8 @@ export class NativeBridgeController {
       }
     }
 
-    if (env.cmd === 'headers.applyFile') {
-      const rawJson = String(p.content || '')
-      const preview = parseImportJson(rawJson)
-      if (preview.presets.length !== 1 || preview.warnings.length) {
-        throw new Error(preview.warnings[0] || '文件必须包含且仅包含一个可完整应用的预设')
-      }
-      const first = preview.presets[0]
-      for (const h of first.headers) {
-        if (h.enabled) this.assertHeaderAllowed(h.name, policy.allowedHeaders)
-      }
-      const { undo, revision, ruleState, coveredTabs } = await changeSpace(
-        target.windowId,
-        {
-          patch: {
-            headers: first.headers,
-            responseHeaders: first.responseHeaders,
-            filter: first.filter,
-            shortName: first.shortName,
-            color: first.color,
-            paused: false,
-            presetId: null,
-          },
-          summary: `从文件应用配置 ${first.name}`,
-        },
-        'agent',
-        this.callbacks.syncRules
-      )
-      await appendAudit({
-        actor,
-        action: 'headers.applyFile',
-        windowId: target.windowId,
-        spaceAlias: spaceLabel(target),
-        summary: `应用文件配置 ${first.name}`,
-        ok: true,
-        undoId: undo.id,
-      })
-      this.callbacks.notifyUi()
-      return {
-        windowId: target.windowId,
-        revision,
-        appliedName: first.name,
-        ruleState,
-        coveredTabs,
-        undoId: undo.id,
-      }
-    }
-
     if (env.cmd === 'space.rename') {
-      const name = String(p.name ?? '').trim()
-      if (!name) throw Object.assign(new Error('Space 名称不能为空'), { code: 'INVALID_ARGUMENT' })
-      if (/^\d+$/.test(name)) throw Object.assign(new Error('纯数字用于窗口 ID，名称请加上文字'), { code: 'INVALID_ARGUMENT' })
-      if (name.length > 36) throw Object.assign(new Error('Space 名称不能超过 36 个字符'), { code: 'INVALID_ARGUMENT' })
+      const name = this.validateSpaceName(p.name)
       await renameWindow(target.windowId, name)
       await appendAudit({
         actor,
@@ -565,49 +569,16 @@ export class NativeBridgeController {
     }
 
     if (env.cmd === 'groups.save') {
-      const name = String(p.name ?? '').trim()
-      if (!name || name === '默认组')
-        throw Object.assign(new Error('请提供有效的分组名称（不能为「默认组」）'), { code: 'INVALID_ARGUMENT' })
-      if (name.length > 36) throw Object.assign(new Error('分组名称不能超过 36 个字符'), { code: 'INVALID_ARGUMENT' })
-      if (!current) throw Object.assign(new Error('当前 Space 尚未配置任何 Header，请先使用 set 配置'), { code: 'INVALID_ARGUMENT' })
-      if (current.filter.rules?.some((r) => r.type === 'tab')) {
-        throw Object.assign(new Error('标签过滤仅本次会话有效，无法保存到分组'), { code: 'INVALID_ARGUMENT' })
-      }
-      const safeHeaders = current.headers.filter((h) => allowedHeader(h.name, policy))
-      if (!safeHeaders.length) {
-        throw Object.assign(new Error('当前 Space 没有可保存的白名单非敏感 Header'), { code: 'INVALID_ARGUMENT' })
-      }
-      const presets = await getPresets()
-      const existing = presets.filter(isUserGroup).find((pr) => pr.name.toLowerCase() === name.toLowerCase())
-      if (existing) {
-        const hasProtected =
-          existing.headers.some((h) => !allowedHeader(h.name, policy)) || (existing.responseHeaders?.length ?? 0) > 0
-        if (hasProtected) {
-          throw Object.assign(new Error(`分组「${existing.name}」包含受保护的请求头或响应规则，Agent 不能覆盖`), {
-            code: 'HEADER_NOT_ALLOWED',
-          })
-        }
-      }
-      const color =
-        typeof p.color === 'string' && /^#[0-9a-f]{6}$/i.test(p.color.trim())
-          ? p.color.trim()
-          : (existing?.color ?? current.color ?? LANE_COLORS[0].hex)
-      const shortName = existing?.shortName ?? deriveShortName(name)
-      const presetId = existing?.id ?? makeId('preset')
-      await savePresetRecord({
-        id: presetId,
-        name,
-        shortName,
-        color,
-        headers: safeHeaders.map((h) => ({ ...h })),
-        responseHeaders: [],
-        filter: current.filter,
-      })
+      if (!current)
+        throw Object.assign(new Error('当前 Space 尚未配置任何 Header，请先使用 set 配置'), {
+          code: 'INVALID_ARGUMENT',
+        })
+      const saved = await this.upsertSafeGroup(p.name, current.headers, current.filter, current.color, p.color)
       const { revision, ruleState, coveredTabs } = await changeSpace(
         target.windowId,
         {
-          patch: { presetId, shortName, color },
-          summary: `保存为分组「${name}」`,
+          patch: { presetId: saved.presetId, shortName: saved.shortName, color: saved.color },
+          summary: `保存为分组「${saved.name}」`,
         },
         'agent',
         this.callbacks.syncRules
@@ -617,42 +588,21 @@ export class NativeBridgeController {
         action: 'groups.save',
         windowId: target.windowId,
         spaceAlias: spaceLabel(target),
-        summary: `保存为分组「${name}」(${safeHeaders.length} 条白名单头)`,
+        summary: `保存为分组「${saved.name}」(${saved.savedHeaders.length} 条头)`,
         ok: true,
       })
       this.callbacks.notifyUi()
       return {
         windowId: target.windowId,
         alias: spaceLabel(target),
-        presetId,
-        group: name,
-        shortName,
+        presetId: saved.presetId,
+        group: saved.name,
+        shortName: saved.shortName,
         revision,
         ruleState,
         coveredTabs,
-        savedHeaders: safeHeaders.map((h) => h.name),
+        savedHeaders: saved.savedHeaders,
       }
-    }
-
-    if (env.cmd === 'open') {
-      const url = normalizeHttpUrl(String(p.url || ''))
-      if (!allowedDomain(url, policy)) throw new Error('目标域名未授权')
-      const result = await controlledOpenUrl({
-        windowId: target.windowId,
-        url,
-        active: p.active === true,
-        syncRules: this.callbacks.syncRules,
-      })
-      await appendAudit({
-        actor,
-        action: 'open',
-        windowId: target.windowId,
-        spaceAlias: spaceLabel(target),
-        summary: `受控打开 ${new URL(result.url).origin}`,
-        ok: true,
-      })
-      this.callbacks.notifyUi()
-      return result
     }
 
     if (env.cmd === 'undo') {
@@ -682,18 +632,6 @@ export class NativeBridgeController {
         revision,
         undoneSummary: undone.summary,
         ruleState,
-      }
-    }
-
-    if (env.cmd === 'site.summary') {
-      const tabId = typeof p.tabId === 'number' ? p.tabId : target.activeTabId
-      if (!tabId) throw new Error('当前 Space 没有活跃标签页')
-      const data = await readSiteData(tabId, target.windowId, (origin) => allowedDomain(origin, policy))
-      if (!data.origin) throw new Error('当前页面不是 HTTP(S) 站点')
-      return {
-        windowId: target.windowId,
-        tabId,
-        ...redactSiteSummaryForAgent(data),
       }
     }
 

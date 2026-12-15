@@ -1,26 +1,10 @@
-import { ChevronRight, Plus, RotateCcw, ShieldCheck } from 'lucide-react'
+import { ChevronRight, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
-import { isSensitiveHeaderName, validateHeaderRow } from '../../shared/compiler'
-import { DEFAULT_AGENT_ALLOWED_HEADERS } from '../../shared/constants'
 import { currentGroup, isUserGroup, spaceLabel } from '../../shared/groups'
 import type { ExtensionSnapshot, HeaderRow, RuntimeRequest, SpaceSummary } from '../../shared/types'
 import { GlassSwitch, StatusPill } from '../components/Primitives'
 import { headerStatus } from '../headerGroups'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
-
-function headerChoices({ agentPolicy, spaces, presets }: ExtensionSnapshot) {
-  const choices = new Set([...DEFAULT_AGENT_ALLOWED_HEADERS, ...agentPolicy.allowedHeaders])
-  function add(rows: HeaderRow[]) {
-    for (const row of rows) if (validateHeaderRow(row).valid) choices.add(row.name.trim().toLowerCase())
-  }
-  for (const { binding } of spaces) {
-    if (!binding) continue
-    add(binding.headers)
-    for (const draft of binding.drafts ?? []) add(draft.headers)
-  }
-  for (const group of presets.filter(isUserGroup)) add(group.headers)
-  return [...choices].filter((name) => !isSensitiveHeaderName(name)).sort()
-}
 
 export function HeaderNames({
   headers,
@@ -74,11 +58,10 @@ export function SpaceOverview({
   onSnapshot: (snapshot: ExtensionSnapshot) => void
   onError: (message: string) => void
 }) {
-  const { spaces, agentPolicy, bridgeStatus } = snapshot
+  const { spaces, bridgeStatus } = snapshot
   const term = snapshot.windowTerm ?? 'Space'
   const groups = snapshot.presets.filter(isUserGroup)
   const [pending, setPending] = useState(false)
-  const [extra, setExtra] = useState('')
   const history = snapshot.auditLog.filter((entry) => entry.actor !== 'user').slice(0, 20)
   const run = async (message: RuntimeRequest) => {
     setPending(true)
@@ -148,9 +131,11 @@ export function SpaceOverview({
         {!spaces.length && <div className="p-4 text-slate-500">暂无打开的 {term}</div>}
       </div>
       <div className="flex flex-wrap items-center gap-2 px-1 text-caption text-slate-600">
-        <span>点 {term} 名称编辑，划线表示未勾选。默认允许 Agent 操作所有打开的 {term}，可按需关闭开关锁定单个 {term}。</span>
+        <span>
+          点 {term} 名称编辑，划线表示未勾选。默认允许 Agent 读写所有未锁定 {term} 的非敏感请求头（Cookie / Token 等敏感头自动保护），可按需关闭开关锁定单个 {term}。
+        </span>
       </div>
-      {agentPolicy.enabled && !bridgeStatus.connected && bridgeStatus.failed && (
+      {!bridgeStatus.connected && bridgeStatus.failed && (
         <div
           role="alert"
           className="glass-card flex flex-wrap items-center justify-between gap-2 border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-caption text-amber-900"
@@ -169,50 +154,6 @@ export function SpaceOverview({
           </button>
         </div>
       )}
-      <details className="glass-card px-3.5 py-3">
-        <summary className="cursor-pointer text-label">
-          <ShieldCheck className="mr-1.5 inline-block text-sky-700" size={16} />
-          Agent 可读写的请求头（{agentPolicy.allowedHeaders.length}）
-        </summary>
-        <p className="mt-2 text-caption text-slate-600">
-          勾选后，Agent 可在所有已授权的 {term} 查看和修改这些请求头的值。此选择会保留。敏感请求头不可授权。
-        </p>
-        <div className="my-3 flex flex-wrap gap-x-5 gap-y-2">
-          {headerChoices(snapshot).map((name) => (
-            <label key={name} className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 break-all text-label">
-              <input
-                type="checkbox"
-                className="ego-checkbox shrink-0"
-                checked={agentPolicy.allowedHeaders.includes(name)}
-                disabled={pending}
-                onChange={(e) => void run({ type: 'SET_HEADER_ACCESS', name, allowed: e.target.checked })}
-              />
-              {name}
-            </label>
-          ))}
-        </div>
-        <form
-          className="flex max-w-sm gap-2"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            if (extra.trim() && (await run({ type: 'SET_HEADER_ACCESS', name: extra.trim(), allowed: true })))
-              setExtra('')
-          }}
-        >
-          <input
-            aria-label="其他请求头名称"
-            placeholder="其他请求头名称"
-            className="ego-input min-w-0 flex-1"
-            value={extra}
-            disabled={pending}
-            onChange={(e) => setExtra(e.target.value)}
-          />
-          <button type="submit" className="ego-btn shrink-0" disabled={pending || !extra.trim()}>
-            <Plus size={14} />
-            允许
-          </button>
-        </form>
-      </details>
       {history.length > 0 && (
         <details className="glass-card px-3.5 py-3">
           <summary className="cursor-pointer text-label">Agent 操作记录（{history.length}）</summary>

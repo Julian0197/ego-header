@@ -213,7 +213,6 @@ test('preserves explicit CLI selectors and only sends a valid batch', async (t) 
   const { tmp, cli } = fixture(t)
   const commands = await fakeInstance(t, tmp, 100, 'Chrome', [space])
   await cli('use', '--space', '资金', '--instance', '100', '测试组', '--rev', '8')
-  await cli('open', '--url', 'https://example.test/', '--active', '--space', '42', '--rev', '8')
   await cli('undo', '--ref', 'abc', '--space', '资金', '--rev', '8')
   await assert.rejects(cli('set', 'x-tt-env=first', 'typo', '--space', '42'))
   await assert.rejects(cli('set', 'x-tt-env=first', '--domain', ''))
@@ -222,7 +221,6 @@ test('preserves explicit CLI selectors and only sends a valid batch', async (t) 
     commands.map((c) => c.params),
     [
       { space: 42, preset: '测试组', expectedRev: 8 },
-      { space: 42, url: 'https://example.test/', active: true, expectedRev: 8 },
       { space: 42, undoId: 'abc', expectedRev: 8 },
     ]
   )
@@ -250,8 +248,8 @@ test('blocks write commands without explicit space, isolates hung instances, and
   assert.deepEqual(ego[0].params.headers, [{ name: 'x-tt-env', value: 'ppe_ok' }])
 })
 
-test('handles corrupted manifest JSON, custom extension ID, single-quoted node path, AGENT_DISABLED, and oversized apply-file', async (t) => {
-  const { tmp, home, dir, cli } = fixture(t)
+test('handles corrupted manifest JSON, custom extension ID, single-quoted node path, and AGENT_DISABLED', async (t) => {
+  const { tmp, dir, cli } = fixture(t)
   fakeEgo(dir)
 
   // 1. Corrupted manifest JSON gives a clean refuse message instead of raw SyntaxError
@@ -273,12 +271,7 @@ test('handles corrupted manifest JSON, custom extension ID, single-quoted node p
   const customDoctor = await cli('doctor', '--extension-id', customId).catch((e) => JSON.parse(e.stdout))
   assert.equal(customDoctor.installed, true)
 
-  // 4. Oversized apply-file is rejected locally before touching the bridge
-  const bigFile = path.join(tmp, 'big.json')
-  fs.writeFileSync(bigFile, 'x'.repeat(600 * 1024))
-  await assert.rejects(cli('apply-file', '--space', '42', bigFile), /PAYLOAD_TOO_LARGE/)
-
-  // 5. AGENT_DISABLED & legacy detection (even with 0 authorized spaces) are clearly reported
+  // 4. AGENT_DISABLED & legacy detection (even with 0 authorized spaces) are clearly reported
   const disabledServer = net.createServer((socket) =>
     attachJsonLineReader(socket, (msg) => {
       if (msg.type === 'meta')
@@ -326,9 +319,23 @@ test('egoh explain forwards url, method, resourceType and tabId to headers.expla
   })
 })
 
-test('egoh rename and save-group forward explicit targets and revisions', async (t) => {
+test('egoh set --name --group, rename and save-group forward explicit targets and revisions', async (t) => {
   const { tmp, cli } = fixture(t)
   const commands = await fakeInstance(t, tmp, 200, 'Ego Lite', [space])
+  await cli(
+    'set',
+    '--instance',
+    '200',
+    '--space',
+    '42',
+    '--rev',
+    '8',
+    '--name',
+    '1215 工作台修复',
+    '--group',
+    '1215 工作台修复',
+    'x-use-ppe=1'
+  )
   await cli('rename', '--instance', '200', '--space', '42', '--rev', '8', '1215 工作台修复')
   await cli('save-group', '--instance', '200', '--space', '42', '--rev', '8', '1215 工作台修复', '--color', '#0284c7')
   await assert.rejects(cli('rename', '无目标'), /MISSING_SPACE/)
@@ -336,6 +343,16 @@ test('egoh rename and save-group forward explicit targets and revisions', async 
   assert.deepEqual(
     commands.map((c) => [c.cmd, c.params]),
     [
+      [
+        'headers.set',
+        {
+          space: 42,
+          headers: [{ name: 'x-use-ppe', value: '1' }],
+          name: '1215 工作台修复',
+          group: '1215 工作台修复',
+          expectedRev: 8,
+        },
+      ],
       ['space.rename', { space: 42, name: '1215 工作台修复', expectedRev: 8 }],
       ['groups.save', { space: 42, name: '1215 工作台修复', color: '#0284c7', expectedRev: 8 }],
     ]

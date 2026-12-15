@@ -146,7 +146,7 @@ pnpm run build
 
 ### 接入 AI Agent
 
-扩展安装后，可在 macOS 上使用 [EgoHeader Skill](skills/ego-header/SKILL.md) 和 `egoh`，也可以接入 [MCP 客户端](#cli--mcp)。
+扩展安装后，可在 macOS 上使用 [EgoHeader Skill](skills/ego-header/SKILL.md) 和 [`egoh` CLI](#cli)。
 
 1. 在仓库根目录运行 `pnpm run setup`。它会注册当前用户的 Native Messaging Host，在 `~/.local/bin/` 安装 `ego-header` 和 `egoh`，并将 Skill 链接到 `~/.agents/skills/ego-header` 和 `~/.claude/skills/ego-header`。这些链接依赖当前仓库路径，请保留该目录。
 2. 扩展加载或重载后会自动连接本机助手，并**默认允许 Agent 直接操作所有未锁定的 Space/窗口**（包括 Agent 新建的 Ego Lite Task Space），无需逐个点击授权。如需保护某个窗口，可在弹窗顶部点机器人按钮或在总览关闭该窗口的**允许 Agent**开关将其锁定。
@@ -160,7 +160,7 @@ pnpm run build
 
 > 检查「结算联调」为什么没命中 `POST https://api.example.test/api/order`，然后暂停该窗口并保留输入。
 
-**权限范围**　扩展默认免授权直连所有未锁定窗口（可按需在本次会话中锁定单个窗口）。总览的**Agent 可读写的请求头**会持久保存，影响该浏览器配置文件下所有可用窗口。可在此添加 `x-fe-env` 等非敏感头。[下方参考](#cli--mcp)列出了默认白名单。Agent 看不到 Cookie、Authorization 等敏感值，也不能修改响应头、CSP 或受保护规则的范围。
+**权限范围**　扩展默认免授权直连所有未锁定窗口（可按需点击弹窗 `🤖` 或总览开关锁定单个窗口），并默认允许 Agent 读写**所有非敏感请求头**（`x-use-ppe`、`x-tt-env`、`x-fe-env` 等无需逐一加白名单）。`Cookie`、`Authorization`、`*token*`、`*secret*` 等敏感头自动拦截并脱敏，响应头与 CSP 也始终受保护。
 
 <details>
 <summary>查看授权界面与操作记录</summary>
@@ -175,7 +175,7 @@ pnpm run build
 
 工具栏的**彩色短名**表示规则已覆盖当前标签，`||` 表示已暂停，`!` 表示已有配置但未覆盖当前标签。角标只能说明标签覆盖情况。
 
-1. **页面仍走旧环境**　检查行勾选、窗口开关与 API 域名。已授权的窗口可用 [`egoh explain`](#cli--mcp) 在本地核对请求方法、资源类型和排除条件。
+1. **页面仍走旧环境**　检查行勾选、窗口开关与 API 域名。可用 [`egoh explain`](#cli) 在本地核对请求方法、资源类型和排除条件。
 2. **出现 CORS 预检失败**　先暂停并刷新，再用 **Filter** 将请求头限制到需要的主机，避免发给第三方。
 3. **规则已安装但结果不符**　在 DevTools 打开 **Disable cache** 后刷新，查看 Network 中实际发出的请求头，并结合服务端日志确认路由。无标签归属的后台请求（`tabId = -1`）不会应用窗口规则。
 
@@ -325,7 +325,7 @@ On macOS, install the extension first, then use the [EgoHeader Skill](skills/ego
 
 > Check why `POST https://api.example.test/api/order` misses the rules in “结算联调”. Then pause that window and keep the inputs.
 
-**Permissions** default to open for unlocked windows (with optional per-window session locking). The header allowlist under **Agent 可读写的请求头** persists across sessions and applies to every unlocked window in the profile. Add non-sensitive names such as `x-fe-env` there. See the [default allowlist](#cli--mcp) below. Agents cannot read sensitive values such as Cookie or Authorization, change response headers or CSP, or change the scope of protected rules.
+**Permissions** default to open for all unlocked windows (with optional per-window locking via Popup `🤖` or Overview), and agents can directly read/write any **non-sensitive request header** with zero allowlist setup. Sensitive headers (`Cookie`, `Authorization`, `*token*`, `*secret*`, etc.), response headers, and CSP remain strictly protected.
 
 <details>
 <summary>View permissions and activity history</summary>
@@ -340,7 +340,7 @@ The overview shows up to 20 recent agent actions. Undo the latest eligible chang
 
 A **colored short name** on the toolbar means the rule covers the tab. `||` means paused. `!` means the window has a configuration but the tab is outside its coverage. A badge alone cannot confirm how a request was routed.
 
-1. **Still seeing the old environment?** Check enabled rows, the window toggle, and the API hostname. For an authorized window, use [`egoh explain`](#cli--mcp) to check methods, resource types, and exclusions locally.
+1. **Still seeing the old environment?** Check enabled rows, the window toggle, and the API hostname. Use [`egoh explain`](#cli) to check methods, resource types, and exclusions locally.
 2. **CORS preflight failing?** Pause and reload, then restrict **Filter** to the hosts that need the headers to avoid sending them to third parties.
 3. **Rules installed but results unexpected?** Enable **Disable cache** in DevTools, reload, and check the outgoing headers in Network. Confirm routing in server logs. Background requests with no tab (`tabId = -1`) are outside window rules.
 
@@ -348,27 +348,23 @@ A **colored short name** on the toolbar means the rule covers the tab. `||` mean
 
 ---
 
-## CLI & MCP
+## CLI
 
-[中文授权步骤](#接入-ai-agent) · [Setup in English](#ai-agents) · [Skill](skills/ego-header/SKILL.md) · [CLI source](native/bin/ego-header.mjs) · [MCP source](native/lib/mcp.mjs)
+[中文接入步骤](#接入-ai-agent) · [Setup in English](#ai-agents) · [Skill](skills/ego-header/SKILL.md) · [CLI source](native/bin/ego-header.mjs)
 
-**默认白名单 / Default allowlist**　`x-use-ppe` · `x-tt-env` · `x-tt-stress` · `x-canary` · `x-traffic-env`
+所有非敏感请求头默认允许读写，敏感头（`Cookie`、`Authorization`、`*token*`、`*secret*` 等）自动拦死并脱敏。运行 `egoh skill` 获取当前版本的操作指南，用 `egoh --help` 查看完整命令。
 
-请勿在白名单头中存放凭据。运行 `egoh skill` 获取当前版本的操作指南，用 `egoh --help` 查看完整命令。
+All non-sensitive request headers are readable and writable by default; sensitive headers (`Cookie`, `Authorization`, `*token*`, `*secret*`, etc.) are automatically blocked and redacted. Run `egoh skill` for the installed agent guide and `egoh --help` for all commands.
 
-Keep credentials out of allowlisted headers. Run `egoh skill` for the installed agent guide and `egoh --help` for all commands.
+先查在线窗口。下例用 `12345`、`56789`、`8` 分别代表同一记录的 `instancePid`、`windowId`、`revision`。每次写入前用最新版本号，冲突时重新读取并核对，写入后用 `get` 确认。`explain` 只在本地检查匹配情况，不发送请求。
 
-### CLI
-
-先查授权窗口。下例用 `12345`、`56789`、`8` 分别代表同一记录的 `instancePid`、`windowId`、`revision`。每次写入前用最新版本号，冲突时重新读取并核对，写入后用 `get` 确认。`explain` 只在本地检查匹配情况，不发送请求。
-
-List authorized windows first. Replace `12345`, `56789`, and `8` with `instancePid`, `windowId`, and `revision` from the same record. Use a fresh revision for each write. Re-read on conflict and verify the result with `get`. `explain` evaluates rules locally without sending a request.
+List available windows first. Replace `12345`, `56789`, and `8` with `instancePid`, `windowId`, and `revision` from the same record. Use a fresh revision for each write. Re-read on conflict and verify the result with `get`. `explain` evaluates rules locally without sending a request.
 
 ```bash
 egoh spaces --brief --json
 egoh get --instance 12345 --space 56789
 egoh explain --instance 12345 --space 56789 https://api.example.test/api/order --method POST --type xmlhttprequest
-egoh set --instance 12345 --space 56789 --rev 8 x-use-ppe=1 x-tt-env=ppe_settle_fix
+egoh set --instance 12345 --space 56789 --rev 8 --name "1215 工作台修复" --group "1215 工作台修复" x-use-ppe=1 x-tt-env=ppe_settle_fix
 egoh get --instance 12345 --space 56789
 ```
 
@@ -382,20 +378,18 @@ Run these examples independently. Use a unique window alias and replace `REV` an
 ```bash
 egoh rename --space "结算联调" --rev REV "1215 工作台修复"
 egoh save-group --space "1215 工作台修复" --rev REV "1215 工作台修复"
+egoh unset --space "结算联调" --rev REV x-tt-env
 egoh pause --space "结算联调" --rev REV
 egoh resume --space "结算联调" --rev REV
 egoh use --space "结算联调" --rev REV "回归组"
-egoh open --space "结算联调" --rev REV https://finance.example.test/settlement --active
-egoh site --space "结算联调"
 egoh undo --space "结算联调" --rev REV --ref UNDO_ID
-egoh apply-file --space "结算联调" --rev REV ./egoheader.json
 ```
 
 | 命令 / Command | 行为 | Behavior |
 | --- | --- | --- |
-| `set` | 同名时改最后一条勾选行。若都未勾选，启用最后一条。 | Updates the last checked match, or enables the last match if all are unchecked. |
-| `set` without `--domain` | 保留已有 Filter。首次由 Agent 配置时默认限定当前网页域名。 | Keeps existing filters. An agent’s first configuration defaults to the current page’s host. |
-| `unset` | 删除所有同名白名单行，包括未勾选行。 | Removes all rows for that allowlisted name, including unchecked ones. |
+| `set` | 同名时改最后一条勾选行。支持 `--name` / `--group` 一步完成命名与保存分组。 | Updates the last checked match. Supports `--name` / `--group` to rename and save a group atomically. |
+| `set` without `--domain` | 保留已有 Filter；全新 Space 默认全部站点生效，传 `--domain <host>` 收窄，传 `--domain all` 放开。 | Keeps existing filters; a fresh Space defaults to all sites. Pass `--domain <host>` to narrow or `--domain all` to widen. |
+| `unset` | 删除所有同名非敏感行，包括未勾选行。 | Removes all rows for that non-sensitive header name, including unchecked ones. |
 | `pause` / `resume` | 暂停或恢复，保留配置。 | Pauses or resumes without losing inputs. |
 | `use` | 传 `默认组` 切回默认组，传 `off` 解除绑定。 | Pass `默认组` for the default group or `off` to unbind. |
 
@@ -404,44 +398,14 @@ egoh apply-file --space "结算联调" --rev REV ./egoheader.json
 <details>
 <summary><strong>Ego Lite Task Space · <code>--ego-space</code></strong></summary>
 
-仅在 `ego-browser` 已控制当前任务的 Task Space 时使用 `task.spaceId`。CLI 通过任务标签核对已授权窗口，不会接管窗口、读取页面内容或自动授权。多实例时加 `--instance`。示例假设 `task.spaceId` 为 `7`，读到的版本号为 `8`。
+对 `ego-browser` 已控制当前任务的 Task Space 直接传入 `task.spaceId`（默认免授权直连，新建的 Task Space 也可直接操作）。多实例时加 `--instance`。示例假设 `task.spaceId` 为 `7`。
 
-Use `task.spaceId` only for a Task Space already controlled by `ego-browser`. Its ID differs from the extension’s window ID. The CLI uses task tabs to check authorization without taking control, reading page content, or granting access. Add `--instance` for multiple instances. This example assumes task ID `7` and revision `8`.
+Pass `task.spaceId` directly for a Task Space controlled by `ego-browser` (default-open, works on brand-new Task Spaces with zero manual clicks). Add `--instance` for multiple instances. This example assumes task ID `7`.
 
 ```bash
-egoh resolve --ego-space 7
-egoh get --ego-space 7
-egoh set --ego-space 7 --rev 8 x-use-ppe=1 x-tt-env=ppe_example
+egoh set --ego-space 7 --name "1215 工作台修复" --group "1215 工作台修复" x-use-ppe=1 x-tt-env=ppe_example
 egoh get --ego-space 7
 ```
-
-</details>
-
-### MCP
-
-运行 `egoh mcp-config`，将生成的 stdio 配置添加到客户端。只需注册本机桥接时可用 `pnpm run install:native`。先调用 `ego_header_spaces` 并传 `brief: true`。所有写入操作（含 `open` 和 `undo`）都要明确指定非空的 `space`。将 `windowId` 转成字符串传给 `space`，用同一条记录的 `instancePid` 和 `revision` 分别填写 `instancePid` 和 `expectedRev`。
-
-Run `egoh mcp-config` and add the generated stdio configuration to your client. To register just the native host, run `pnpm run install:native`. Start with `ego_header_spaces` and `brief: true`. Every write, including `open` and `undo`, requires a nonempty `space`. Pass the window ID as a string, along with `instancePid` and the latest `revision` as `expectedRev` from the same record.
-
-<details>
-<summary><strong>全部 12 个工具 / All 12 tools</strong></summary>
-
-所有工具均可传 `instancePid`，`?` 表示可选。All tools accept `instancePid`. A `?` marks an optional parameter.
-
-| Tool | 用途 / Purpose | 参数 / Parameters |
-| --- | --- | --- |
-| `ego_header_spaces` | 列出在线可用窗口 / List available windows | `brief?` |
-| `ego_header_get` | 读取配置和版本 / Read configuration and revision | `space?` |
-| `ego_header_explain` | 本地诊断 / Explain a match locally | `url`, `space?`, `method?`, `resourceType?`, `tabId?` |
-| `ego_header_set` | 写入白名单头 / Set allowlisted headers | `space`, `headers`, `domains?`, `expectedRev?` |
-| `ego_header_unset` | 移除同名行 / Remove matching rows | `space`, `names`, `expectedRev?` |
-| `ego_header_rename` | 重命名 Space / Rename a Space | `space`, `name`, `expectedRev?` |
-| `ego_header_save_group` | 保存当前白名单头为分组 / Save allowlisted headers as a group | `space`, `name`, `color?`, `expectedRev?` |
-| `ego_header_use` | 切组或解绑 / Switch or unbind a group | `space`, `preset`, `expectedRev?` |
-| `ego_header_pause` | 暂停或恢复 / Pause or resume | `space`, `paused`, `expectedRev?` |
-| `ego_header_open` | 校验规则后打开页面 / Check rules before navigation | `space`, `url`, `active?`, `expectedRev?` |
-| `ego_header_undo` | 撤销最近的 Agent 修改 / Undo the latest agent change | `space`, `undoId?`, `expectedRev?` |
-| `ego_header_site_summary` | 仅返回 Cookie 属性与存储键名、大小 / Return cookie metadata, storage keys and sizes only | `space?`, `tabId?` |
 
 </details>
 

@@ -454,22 +454,34 @@ export function DashboardApp() {
               </div>
               <div className="flex items-center gap-2">
                 {lastUndo && selectedSpace && (
-                  <button
-                    type="button"
-                    className="ego-btn"
-                    onClick={async () => {
-                      editor.current?.cancel()
-                      const next = await sendRuntimeMessage<ExtensionSnapshot>({
-                        type: 'UNDO_SPACE',
-                        windowId: selectedSpace.windowId,
-                      })
-                      setSnapshot(next)
-                      setToast({ msg: '已撤销', tone: 'info' })
-                    }}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />{' '}
-                    {!binding && lastUndo.prevBinding ? '恢复上次的 Header' : '撤销'}
-                  </button>
+                  <>
+                    {lastUndo.actor === 'agent' && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-caption text-sky-800"
+                        title={lastUndo.summary}
+                      >
+                        <Bot className="h-3 w-3 shrink-0" />
+                        由 Agent 修改
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="ego-btn"
+                      title={`撤销：${lastUndo.summary}`}
+                      onClick={async () => {
+                        editor.current?.cancel()
+                        const next = await sendRuntimeMessage<ExtensionSnapshot>({
+                          type: 'UNDO_SPACE',
+                          windowId: selectedSpace.windowId,
+                        })
+                        setSnapshot(next)
+                        setToast({ msg: '已撤销', tone: 'info' })
+                      }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />{' '}
+                      {!binding && lastUndo.prevBinding ? '恢复上次的 Header' : '撤销'}
+                    </button>
+                  </>
                 )}
                 {binding && (
                   <button type="button" className="ego-btn" onClick={() => setSavingPreset((v) => !v)}>

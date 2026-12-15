@@ -149,20 +149,30 @@ export function SpaceOverview({
       </div>
       <div className="flex flex-wrap items-center gap-2 px-1 text-caption text-slate-600">
         <span>点 {term} 名称编辑，划线表示未勾选。Agent 授权仅在本次浏览器会话有效。</span>
-        {agentPolicy.enabled && !bridgeStatus.connected && bridgeStatus.failed && (
+      </div>
+      {agentPolicy.enabled && !bridgeStatus.connected && bridgeStatus.failed && (
+        <div
+          role="alert"
+          className="glass-card flex flex-wrap items-center justify-between gap-2 border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-caption text-amber-900"
+        >
+          <span>
+            未检测到本机助手，Agent 暂时无法连接。如首次使用，请在终端运行 <code>pnpm run setup</code> 或{' '}
+            <code>egoh doctor</code>。
+          </span>
           <button
-            className="ego-btn !text-caption"
+            type="button"
+            className="ego-btn shrink-0 !text-caption"
             disabled={pending}
             onClick={() => void run({ type: 'RECONNECT_BRIDGE' })}
           >
-            Agent 未连接 · 重试
+            重新连接
           </button>
-        )}
-      </div>
+        </div>
+      )}
       <details className="glass-card px-3.5 py-3">
         <summary className="cursor-pointer text-label">
           <ShieldCheck className="mr-1.5 inline-block text-sky-700" size={16} />
-          Agent 可读写的请求头
+          Agent 可读写的请求头（{agentPolicy.allowedHeaders.length}）
         </summary>
         <p className="mt-2 text-caption text-slate-600">
           勾选后，Agent 可在所有已授权的 {term} 查看和修改这些请求头的值。此选择会保留。敏感请求头不可授权。

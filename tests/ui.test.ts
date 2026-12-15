@@ -666,3 +666,142 @@ it('renders Chrome window terminology when windowTerm is 窗口 and allows toggl
   await act(async () => toggleBtn.click())
   expect(sendMessage).toHaveBeenLastCalledWith({ type: 'SET_WINDOW_TERM', term: 'Space' })
 })
+
+it('toggles current Space Agent access from the popup and flags Agent edits on undo', async () => {
+  const { PopupApp } = await import('../src/ui/popup/PopupApp')
+  let allowed = false
+  const sendMessage = vi.fn(async (m) => {
+    if (m.type === 'SET_SPACE_ACCESS') allowed = m.allowed
+    return {
+      ok: true,
+      data: {
+        currentWindowId: 5,
+        windowTerm: '窗口',
+        presets: [],
+        agentPolicy: { enabled: allowed, allowedHeaders: ['x-tt-env'], allowedWindowIds: allowed ? [5] : [] },
+        bridgeStatus: { connected: allowed, failed: false },
+        auditLog: [],
+        syncError: null,
+        lastUndoByWindow: {
+          5: {
+            id: 'u1',
+            windowId: 5,
+            actor: 'agent',
+            summary: '设置 x-tt-env=ppe_demo',
+            prevBinding: null,
+            prevRevision: 0,
+            appliedRevision: 1,
+            createdAt: 1,
+          },
+        },
+        spaces: [
+          {
+            windowId: 5,
+            name: '窗口 5',
+            tabCount: 1,
+            tabs: [],
+            agentAllowed: allowed,
+            binding: {
+              windowId: 5,
+              alias: '',
+              presetId: null,
+              shortName: 'CUST',
+              color: '#345bd2',
+              paused: false,
+              headers: [{ id: 'h1', enabled: true, name: 'x-tt-env', value: 'ppe_demo', operation: 'set' }],
+              filter: { mode: 'all', domains: [] },
+              revision: 1,
+              updatedAt: 1,
+              updatedBy: 'agent',
+            },
+          },
+        ],
+      },
+    }
+  })
+  vi.stubGlobal('chrome', {
+    runtime: { sendMessage, onMessage: { addListener: vi.fn(), removeListener: vi.fn() } },
+    tabs: { query: async () => [{ id: 1, windowId: 5 }] },
+  })
+  await act(async () => root.render(createElement(PopupApp)))
+  const toggle = () => container.querySelector<HTMLButtonElement>('button[aria-label$="Agent 操作此窗口"]')!
+  expect(toggle().getAttribute('aria-pressed')).toBe('false')
+  expect(container.textContent).toContain('撤销 Agent 修改')
+  await act(async () => toggle().click())
+  expect(sendMessage).toHaveBeenLastCalledWith({ type: 'SET_SPACE_ACCESS', windowId: 5, allowed: true })
+  expect(toggle().getAttribute('aria-pressed')).toBe('true')
+  expect(toggle().getAttribute('aria-label')).toBe('取消 Agent 操作此窗口')
+})
+
+it('shows Agent edit provenance in Dashboard Headers and setup guidance when bridge connection fails', async () => {
+  const { DashboardApp } = await import('../src/ui/dashboard/DashboardApp')
+  const previous = window.location.href
+  history.replaceState(null, '', '/dashboard.html?windowId=1&view=headers')
+  onTestFinished(() => history.replaceState(null, '', previous))
+  const snapshot = {
+    currentWindowId: 1,
+    windowTerm: 'Space' as const,
+    presets: [],
+    agentPolicy: { enabled: true, allowedHeaders: ['x-use-ppe', 'x-tt-env'], allowedWindowIds: [1] },
+    bridgeStatus: { connected: false, failed: true },
+    auditLog: [],
+    syncError: null,
+    lastUndoByWindow: {
+      1: {
+        id: 'u-agent',
+        windowId: 1,
+        actor: 'agent' as const,
+        summary: '设置 x-tt-env=ppe_a',
+        prevBinding: null,
+        prevRevision: 0,
+        appliedRevision: 1,
+        createdAt: 1,
+      },
+    },
+    spaces: [
+      {
+        windowId: 1,
+        name: 'Space 1',
+        tabCount: 1,
+        tabs: [],
+        agentAllowed: true,
+        binding: {
+          windowId: 1,
+          alias: '',
+          presetId: null,
+          shortName: 'CUST',
+          color: '#345bd2',
+          paused: false,
+          headers: [{ id: 'h1', enabled: true, name: 'x-tt-env', value: 'ppe_a', operation: 'set' }],
+          filter: { mode: 'all', domains: [] },
+          revision: 1,
+          updatedAt: 1,
+          updatedBy: 'agent' as const,
+        },
+      },
+    ],
+  }
+  const sendMessage = vi.fn(async () => ({ ok: true, data: snapshot }))
+  vi.stubGlobal('chrome', {
+    runtime: {
+      sendMessage,
+      getManifest: () => ({ version: '0.2.0' }),
+      onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+    },
+  })
+  await act(async () => root.render(createElement(DashboardApp)))
+  expect(container.textContent).toContain('由 Agent 修改')
+  await act(async () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>('aside button'))
+      .find((b) => b.textContent?.includes('全部 Space'))!
+      .click()
+  )
+  expect(container.textContent).toContain('Agent 可读写的请求头（2）')
+  expect(container.querySelector('[role=alert]')?.textContent).toContain('pnpm run setup')
+  expect(container.querySelector('[role=alert]')?.textContent).toContain('egoh doctor')
+  const reconnect = Array.from(container.querySelectorAll<HTMLButtonElement>('main button')).find((b) =>
+    b.textContent?.includes('重新连接')
+  )!
+  await act(async () => reconnect.click())
+  expect(sendMessage).toHaveBeenLastCalledWith({ type: 'RECONNECT_BRIDGE' })
+})

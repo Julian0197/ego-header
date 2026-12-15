@@ -3,7 +3,7 @@ import { headerActions, headerStatus } from '../headerGroups'
 import { GroupPicker, HeaderToggle } from '../components/HeaderControls'
 import { TrafficControls } from '../components/TrafficControls'
 import { WindowLabel } from '../components/WindowLabel'
-import { ArrowUpRight, RefreshCw, RotateCcw } from 'lucide-react'
+import { ArrowUpRight, Bot, RefreshCw, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ExtensionSnapshot } from '../../shared/types'
 import { HeaderEditor, type HeaderEditorHandle } from '../components/HeaderEditor'
@@ -29,7 +29,8 @@ export function PopupApp() {
   const [tab, setTab] = useState<'headers' | 'site'>('headers')
   const [selectedWindowId, setSelectedWindowId] = useState<number | null>(null)
   const [needsReloadHint, setNeedsReloadHint] = useState(false)
-  const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'error' } | null>(null)
+  const [togglingAgent, setTogglingAgent] = useState(false)
+  const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'error' | 'warn' } | null>(null)
 
   const space = useMemo(() => {
     if (!snapshot) return null
@@ -92,6 +93,36 @@ export function PopupApp() {
     setNeedsReloadHint(false)
   }
 
+  const handleToggleAgent = async () => {
+    if (!space || togglingAgent) return
+    const nextAllowed = !space.agentAllowed
+    setTogglingAgent(true)
+    try {
+      const next = await sendRuntimeMessage<ExtensionSnapshot>({
+        type: 'SET_SPACE_ACCESS',
+        windowId: space.windowId,
+        allowed: nextAllowed,
+      })
+      setSnapshot(next)
+      const label = next.windowTerm ?? snapshot?.windowTerm ?? 'Space'
+      if (nextAllowed && !next.bridgeStatus?.connected && next.bridgeStatus?.failed) {
+        setToast({
+          msg: `已允许 Agent 操作此${label}，但未检测到本机助手，请在终端运行 pnpm run setup 或 egoh doctor`,
+          tone: 'warn',
+        })
+      } else {
+        setToast({
+          msg: nextAllowed ? `已允许 Agent 操作此${label}（仅本次会话）` : `已撤回 Agent 对此${label}的权限`,
+          tone: 'info',
+        })
+      }
+    } catch (err) {
+      setToast({ msg: err instanceof Error ? err.message : '保存失败', tone: 'error' })
+    } finally {
+      setTogglingAgent(false)
+    }
+  }
+
   if (!contextReady || loading || !snapshot) {
     return (
       <div className="flex h-[460px] items-center justify-center text-label text-slate-500">
@@ -137,6 +168,25 @@ export function PopupApp() {
 
         <div className="flex shrink-0 items-center gap-2">
           <HeaderToggle key={space?.windowId} checked={enabled} onChange={toggle} />
+          {space && (
+            <button
+              type="button"
+              aria-pressed={Boolean(space.agentAllowed)}
+              aria-label={space.agentAllowed ? `取消 Agent 操作此${term}` : `允许 Agent 操作此${term}`}
+              disabled={togglingAgent}
+              onClick={() => void handleToggleAgent()}
+              className={`ego-btn !px-2 !py-1 ${
+                space.agentAllowed ? '!border-sky-300 !bg-sky-50 !text-sky-700' : 'text-slate-500'
+              }`}
+              title={
+                space.agentAllowed
+                  ? `已允许 Agent 操作此${term}（仅本次会话，点击撤回）`
+                  : `允许 Agent 操作此${term}（仅本次会话）`
+              }
+            >
+              <Bot className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void openDashboard()}
@@ -193,11 +243,13 @@ export function PopupApp() {
             <button
               type="button"
               onClick={() => void handleUndo()}
-              className="ego-btn !px-1.5 !py-0.5 !text-label"
-              title={`撤销：${lastUndo.summary}`}
+              className={`ego-btn !px-1.5 !py-0.5 !text-label ${
+                lastUndo.actor === 'agent' ? '!border-sky-300 !bg-sky-50 !text-sky-800' : ''
+              }`}
+              title={`${lastUndo.actor === 'agent' ? '由 Agent 修改 · ' : ''}撤销：${lastUndo.summary}`}
             >
               <RotateCcw className="h-3 w-3" />
-              {canRestore && '恢复上次的 Header'}
+              {canRestore ? '恢复上次的 Header' : lastUndo.actor === 'agent' ? '撤销 Agent 修改' : null}
             </button>
           )}
         </div>

@@ -7,7 +7,7 @@
   <p>
     <a href="#快速开始"><strong>简体中文</strong></a> ·
     <a href="#quick-start"><strong>English</strong></a> ·
-    <a href="#cli--mcp">CLI &amp; MCP</a> ·
+    <a href="#cli">CLI</a> ·
     <a href="#development">开发 / Development</a>
   </p>
 </div>
@@ -311,7 +311,7 @@ Open **站点数据** (site data). Select **只看临时 Cookie** to list sessio
 
 ### AI agents
 
-On macOS, install the extension first, then use the [EgoHeader Skill](skills/ego-header/SKILL.md) with `egoh` or connect an [MCP client](#cli--mcp).
+On macOS, install the extension first, then use the [EgoHeader Skill](skills/ego-header/SKILL.md) with [`egoh` CLI](#cli).
 
 1. Run `pnpm run setup` from the repository root. It registers a per-user Native Messaging host, installs `ego-header` and `egoh` in `~/.local/bin/`, and links the skill at `~/.agents/skills/ego-header` and `~/.claude/skills/ego-header`. Keep the checkout in place because the links point to it.
 2. Once loaded or reloaded, the extension connects automatically and **allows agents to operate all unlocked windows/Spaces by default** (including newly created Ego Lite Task Spaces) with zero manual grant clicks. To protect a specific window, click the robot button in the popup or toggle off **允许 Agent** in the overview to lock it.
@@ -332,7 +332,7 @@ On macOS, install the extension first, then use the [EgoHeader Skill](skills/ego
 
 The overview shows up to 20 recent agent actions. Undo the latest eligible change in the popup or overview.
 
-![Granting access to one window and reviewing the header allowlist](docs/images/dashboard-agent.png)
+![Window overview and recent Agent activity](docs/images/dashboard-agent.png)
 
 </details>
 
@@ -430,7 +430,7 @@ egoh get --ego-space 7
 | --- | --- |
 | `pnpm run dev` | 监听并重新构建 `dist/` / Watch and rebuild `dist/` |
 | `pnpm run typecheck` | TypeScript 类型检查 / Type checking |
-| `pnpm run test` | Vitest 单元测试和 Native、CLI、MCP 集成测试 / Unit and integration tests |
+| `pnpm run test` | Vitest 单元测试和 Native、CLI 集成测试 / Unit and integration tests |
 | `pnpm run check` | 类型检查、测试、生产构建 / Type checking, tests, and production build |
 
 ## License

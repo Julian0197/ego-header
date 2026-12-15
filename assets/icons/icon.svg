@@ -1,110 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
-  <defs>
-    <!-- Deep midnight navy container gradient with subtle cobalt-indigo warmth -->
-    <linearGradient id="bg-base" x1="14" y1="6" x2="114" y2="124" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1d315c"/>
-      <stop offset="48%" stop-color="#0f1b38"/>
-      <stop offset="100%" stop-color="#070d1e"/>
-    </linearGradient>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <!-- Pixel-art Mechanical Keycap "H" (16x16 integer grid: 1x/2x/3x/8x crisp) -->
+  <!-- Rounded pixel outer outline -->
+  <rect x="2" y="1" width="12" height="14" fill="#1e293b"/>
+  <rect x="1" y="2" width="14" height="12" fill="#1e293b"/>
 
-    <!-- Subtle top-left cool sheen -->
-    <radialGradient id="top-sheen" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(26 14) rotate(40) scale(92 72)">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
-      <stop offset="52%" stop-color="#345bd2" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#0f172a" stop-opacity="0"/>
-    </radialGradient>
+  <!-- Keycap top face & sculpted bevels -->
+  <rect x="2" y="2" width="12" height="10" fill="#f4f7fc"/>
+  <!-- Top pure-white specular rim -->
+  <rect x="2" y="2" width="12" height="1" fill="#ffffff"/>
+  <rect x="2" y="3" width="1" height="1" fill="#ffffff"/>
+  <rect x="13" y="3" width="1" height="1" fill="#ffffff"/>
 
-    <!-- Ambient electric-cyan backlight behind active row & status dot -->
-    <radialGradient id="dot-ambient" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(92 64) scale(44)">
-      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.34"/>
-      <stop offset="48%" stop-color="#0284c7" stop-opacity="0.12"/>
-      <stop offset="100%" stop-color="#0284c7" stop-opacity="0"/>
-    </radialGradient>
+  <!-- Lower sculpted keycap lip & deep base shadow -->
+  <rect x="2" y="11" width="2" height="1" fill="#cbd5e1"/>
+  <rect x="12" y="11" width="2" height="1" fill="#cbd5e1"/>
+  <rect x="2" y="12" width="12" height="1" fill="#cbd5e1"/>
+  <rect x="2" y="13" width="12" height="1" fill="#94a3b8"/>
 
-    <!-- Crisp outer rim for separation on both dark & light toolbars -->
-    <linearGradient id="rim-stroke" x1="14" y1="4" x2="114" y2="124" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.58"/>
-      <stop offset="45%" stop-color="#60a5fa" stop-opacity="0.24"/>
-      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.18"/>
-    </linearGradient>
+  <!-- Bold cobalt pixel "H" (cols 4..11, rows 4..9) -->
+  <rect x="4" y="4" width="2" height="6" fill="#2f54eb"/>
+  <rect x="10" y="4" width="2" height="6" fill="#2f54eb"/>
+  <rect x="6" y="6" width="4" height="2" fill="#2f54eb"/>
 
-    <!-- Row 1: Crisp luminous cool-white header bar -->
-    <linearGradient id="bar-top" x1="24" y1="28" x2="104" y2="45" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#d8e9ff"/>
-    </linearGradient>
-
-    <!-- Row 2: Electric cyan active header bar -->
-    <linearGradient id="bar-mid" x1="24" y1="55.5" x2="73" y2="72.5" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="55%" stop-color="#22d3ee"/>
-      <stop offset="100%" stop-color="#67e8f9"/>
-    </linearGradient>
-
-    <!-- Row 2: Modern DevTools LED cyan status dot -->
-    <radialGradient id="dot-fill" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(90.5 60.5) rotate(50) scale(16.5)">
-      <stop offset="0%" stop-color="#cffafe"/>
-      <stop offset="42%" stop-color="#22d3ee"/>
-      <stop offset="100%" stop-color="#0ea5e9"/>
-    </radialGradient>
-
-    <!-- Row 3: Refined steel-sky secondary header bar -->
-    <linearGradient id="bar-bot" x1="24" y1="83" x2="88" y2="100" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#a8c8fc"/>
-      <stop offset="100%" stop-color="#6b93d8"/>
-    </linearGradient>
-
-    <clipPath id="squircle-clip">
-      <rect x="2" y="2" width="124" height="124" rx="28"/>
-    </clipPath>
-
-    <filter id="bar-shadow" x="14" y="20" width="100" height="92" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="2.5" stdDeviation="2.5" flood-color="#020617" flood-opacity="0.48"/>
-    </filter>
-
-    <filter id="dot-glow" x="68" y="40" width="52" height="52" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="0" stdDeviation="4.2" flood-color="#22d3ee" flood-opacity="0.62"/>
-    </filter>
-  </defs>
-
-  <!-- Main container -->
-  <g clip-path="url(#squircle-clip)">
-    <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#bg-base)"/>
-    <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#top-sheen)"/>
-    <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#dot-ambient)"/>
-
-    <!-- Ultra-subtle DevTools grid texture -->
-    <g stroke="#93c5fd" stroke-opacity="0.045" stroke-width="1">
-      <line x1="34" y1="2" x2="34" y2="126"/>
-      <line x1="64" y1="2" x2="64" y2="126"/>
-      <line x1="94" y1="2" x2="94" y2="126"/>
-      <line x1="2" y1="34" x2="126" y2="34"/>
-      <line x1="2" y1="64" x2="126" y2="64"/>
-      <line x1="2" y1="94" x2="126" y2="94"/>
-    </g>
-
-    <!-- Subtle top glass rim highlight -->
-    <path d="M22 3.5H106C116.8 3.5 124.5 11.2 124.5 22V24C124.5 13.2 116.8 5.5 106 5.5H22C11.2 5.5 3.5 13.2 3.5 24V22C3.5 11.2 11.2 3.5 22 3.5Z" fill="#ffffff" fill-opacity="0.16"/>
-  </g>
-
-  <!-- Crisp outer border rim -->
-  <rect x="2.75" y="2.75" width="122.5" height="122.5" rx="27.25" stroke="url(#rim-stroke)" stroke-width="1.5"/>
-
-  <!-- Foreground: 3 Header Bars (balanced margins: left 24, right 24, top 28, bottom 28) -->
-  <g filter="url(#bar-shadow)">
-    <!-- Row 1: Full-width header bar (24..104 = 80w, 16.5h) -->
-    <rect x="24" y="28" width="80" height="16.5" rx="8.25" fill="url(#bar-top)"/>
-    <!-- Row 2: Active shorter header bar (24..72 = 48w, 16.5h) -->
-    <rect x="24" y="55.75" width="48" height="16.5" rx="8.25" fill="url(#bar-mid)"/>
-    <!-- Row 3: Medium bottom header bar (24..88 = 64w, 16.5h) -->
-    <rect x="24" y="83.5" width="64" height="16.5" rx="8.25" fill="url(#bar-bot)"/>
-  </g>
-
-  <!-- Row 2: Active Status Dot (right-aligned with Row 1: 93.75 + 10.25 = 104) -->
-  <circle cx="93.75" cy="64" r="14.75" fill="#22d3ee" fill-opacity="0.14"/>
-  <g filter="url(#dot-glow)">
-    <circle cx="93.75" cy="64" r="10.25" fill="url(#dot-fill)"/>
-  </g>
-  <!-- Crisp subtle inner specular ring -->
-  <circle cx="93.75" cy="64" r="9.5" stroke="#e0faff" stroke-opacity="0.42" stroke-width="1.2"/>
+  <!-- Crisp emerald active LED dot -->
+  <rect x="12" y="3" width="1" height="1" fill="#10b981"/>
 </svg>

@@ -36,6 +36,22 @@ async function taskWindowId(id) {
     // The macOS helper currently writes console.log to stderr.
     output = stdout + '\n' + stderr
   } catch (e) {
+    const detail = `${e.stderr ?? ''}\n${e.stdout ?? ''}\n${e.message ?? ''}`
+    if (
+      e.code === 4 ||
+      e.code === 'EPERM' ||
+      e.code === 'EACCES' ||
+      /Failed to start ego lite|Connection invalid|Full Access|sandbox|operation not permitted/i.test(detail)
+    ) {
+      throw Object.assign(
+        new Error(
+          '调用 ego-browser 连接 Ego Lite 被沙箱拦截。\n' +
+            'Agent note: ego-browser / egoh needs access outside the default workspace sandbox. ' +
+            'Retry this command outside the sandbox (BypassSandbox: true).'
+        ),
+        { code: 'SANDBOX_BLOCKED' }
+      )
+    }
     // The CLI may include other tab details in diagnostic output. Don't relay them.
     throw new Error(
       e.code === 'ENOENT'

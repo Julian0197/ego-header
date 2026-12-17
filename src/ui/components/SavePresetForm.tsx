@@ -1,7 +1,7 @@
 import { useState, type RefObject } from 'react'
 import { isSensitiveHeaderName } from '../../shared/compiler'
 import { LANE_COLORS, deriveShortName } from '../../shared/constants'
-import { findMatchingGroup } from '../../shared/groups'
+import { findMatchingGroup, findSimilarHeaderGroup } from '../../shared/groups'
 import type { ExtensionSnapshot, Preset, SpaceBinding, WindowTerm } from '../../shared/types'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
 import type { HeaderEditorHandle } from './HeaderEditor'
@@ -55,6 +55,8 @@ export function SavePresetForm({
   const duplicate = !updating
     ? findMatchingGroup(groups, binding.headers, binding.filter, binding.responseHeaders ?? [], preset?.id)
     : undefined
+  const similar =
+    !updating && !duplicate ? findSimilarHeaderGroup(groups, binding.headers, preset?.id) : undefined
 
   const save = async (overwrite?: Preset) => {
     const title = overwrite?.name ?? name.trim()
@@ -109,6 +111,21 @@ export function SavePresetForm({
             className="ego-btn shrink-0 !border-sky-300 !bg-white !px-2 !py-0.5 !text-caption text-sky-800"
           >
             直接复用
+          </button>
+        </div>
+      )}
+      {similar && onReuse && (
+        <div className="flex w-full items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/85 px-2.5 py-1.5 text-caption text-amber-900">
+          <span className="min-w-0 truncate">
+            组「<strong>{similar.name}</strong>」请求头相同（Filter 范围不同）
+          </span>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void onReuse(similar)}
+            className="ego-btn shrink-0 !border-amber-300 !bg-white !px-2 !py-0.5 !text-caption text-amber-900"
+          >
+            改用该组
           </button>
         </div>
       )}

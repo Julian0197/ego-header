@@ -8,13 +8,28 @@ import {
   checkLauncher,
   hostFiles,
   installNativeHost,
+  installRuntime,
+  installedScriptPath,
   launcher,
+  runtimeOriginPath,
   writeFileAtomic,
 } from '../install-host.mjs'
 import { sendBridgeCommand } from './client.mjs'
 import { version } from './guide.mjs'
 
-const skill = fileURLToPath(new URL('../../skills/ego-header', import.meta.url))
+function resolveSkillDir() {
+  const local = fileURLToPath(new URL('../../skills/ego-header', import.meta.url))
+  if (fs.existsSync(path.join(local, 'SKILL.md'))) return local
+  try {
+    const origin = JSON.parse(fs.readFileSync(runtimeOriginPath(), 'utf8'))
+    if (typeof origin?.skillDir === 'string') return origin.skillDir
+  } catch {
+    // ignore
+  }
+  return local
+}
+
+const skill = resolveSkillDir()
 const home = os.homedir()
 const wrapper = path.join(home, '.ego-header', 'cli.sh')
 const commands = ['ego-header', 'egoh']
@@ -73,6 +88,7 @@ export function setup({ extensionId } = {}) {
   if (stat && (!stat.isFile() || !isDeepStrictEqual(parsedManifest, manifest)))
     throw new Error(`已有自定义 Native Host，未覆盖 ${manifestPath}`)
   installNativeHost(extensionId ? { extensionId } : undefined)
+  installRuntime()
   writeFileAtomic(wrapper, launcher(), 0o755)
   for (const [file, target] of links) {
     fs.mkdirSync(path.dirname(file), { recursive: true })
@@ -83,7 +99,10 @@ export function setup({ extensionId } = {}) {
 export async function doctor({ extensionId } = {}) {
   const { manifestPath, launcherPath, manifest } = hostFiles(extensionId)
   const checks = {
-    cli: contents(wrapper) === launcher() && links.slice(0, 2).every(([file, target]) => sameLink(file, target)),
+    cli:
+      fs.existsSync(installedScriptPath()) &&
+      contents(wrapper) === launcher() &&
+      links.slice(0, 2).every(([file, target]) => sameLink(file, target)),
     path: fs.existsSync(wrapper) && commands.every((name) => executable(name) === fs.realpathSync(wrapper)),
     codex: sameLink(...links[2]) && !!contents(path.join(skill, 'SKILL.md')),
     claude: sameLink(...links[3]) && !!contents(path.join(skill, 'SKILL.md')),

@@ -890,6 +890,15 @@ it('reuses an existing group with identical headers and filter, and supports del
     { name: 'x-tt-env', value: 'ppe_canvas', operation: 'set' },
   ])
 
+  // Different filter with identical headers surfaces similarGroup hint
+  const diffFilter = (await agent('headers.set', {
+    space: 2,
+    headers: [header('x-use-ppe', '1'), header('x-tt-env', 'ppe_canvas')],
+    domains: ['api.example.test'],
+    group: 'N2 仅API域',
+  })) as { group: string; reusedGroup: boolean; similarGroup?: string }
+  expect(diffFilter).toMatchObject({ group: 'N2 仅API域', reusedGroup: false, similarGroup: 'N2 画布' })
+
   // Deleting an active group detaches presetId while preserving live headers
   const deleted = await agent('groups.delete', { name: 'N2 画布' })
   expect(deleted).toEqual({ deleted: 'N2 画布', presetId: first.presetId })

@@ -372,3 +372,26 @@ test('egoh delete-group deletes on unique instance and requires --instance when 
   assert.equal(chrome.length, 0)
   assert.equal(ego.length, 2)
 })
+
+test('setup installs self-contained runtime under ~/.ego-header/runtime and ego-space surfaces SANDBOX_BLOCKED', async (t) => {
+  const { tmp, home, dir, env, cli } = fixture(t)
+  const report = await cli('setup')
+  assert.equal(report.installed, true)
+  const runtimeBin = path.join(home, '.ego-header/runtime/native/bin/ego-header.mjs')
+  assert.ok(fs.existsSync(runtimeBin))
+  // Installed egoh binary runs cleanly from an unrelated cwd and reports installed=true in doctor
+  const fromInstalled = await run('egoh', ['doctor', '--json'], { env, cwd: '/tmp' }).catch((e) => e)
+  const docJson = JSON.parse(fromInstalled.stdout)
+  assert.equal(docJson.installed, true)
+  assert.equal(docJson.checks.codex, true)
+  assert.equal(docJson.checks.cli, true)
+
+  // Fake ego-browser failing with sandbox exit code 4 surfaces SANDBOX_BLOCKED + Agent note
+  fs.writeFileSync(
+    path.join(dir, 'ego-browser'),
+    `#!/bin/sh\necho 'Failed to start ego lite.' >&2\nexit 4\n`,
+    { mode: 0o755 }
+  )
+  await assert.rejects(cli('resolve', '--ego-space', '89'), /SANDBOX_BLOCKED/)
+  assert.ok(tmp)
+})

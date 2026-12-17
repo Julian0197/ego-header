@@ -52,11 +52,25 @@ function querySocket(socketPath, payload, timeoutMs = 15_000) {
   })
 }
 
+function sandboxError(detail) {
+  return Object.assign(
+    new Error(
+      `访问本机 EgoHeader 桥接被沙箱拒绝（${detail}）。\n` +
+        'Agent note: egoh needs access to ~/.ego-header/hosts/*.sock outside the default workspace sandbox. ' +
+        'Retry this command outside the sandbox (BypassSandbox: true).'
+    ),
+    { code: 'SANDBOX_BLOCKED' }
+  )
+}
+
 async function probeSocket(socketPath, { tolerateTimeout = false } = {}) {
   try {
     const res = await querySocket(socketPath, { type: 'meta' }, 1500)
     return res?.ok ? { socketPath, meta: res.data } : null
   } catch (err) {
+    if (err.code === 'EPERM' || err.code === 'EACCES') {
+      throw sandboxError(err.code)
+    }
     if (err.code === 'ECONNREFUSED' || err.code === 'ENOENT') {
       fs.rmSync(socketPath, { force: true })
       return null
@@ -71,8 +85,14 @@ function matchesPidFilename(file, pid) {
 }
 
 export async function discoverLiveHosts(hostsDir = getHostsDir(), { instancePid } = {}) {
-  if (!fs.existsSync(hostsDir)) return []
-  const files = fs.readdirSync(hostsDir).filter((f) => f.endsWith('.sock'))
+  let files
+  try {
+    if (!fs.existsSync(hostsDir)) return []
+    files = fs.readdirSync(hostsDir).filter((f) => f.endsWith('.sock'))
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.code === 'EACCES') throw sandboxError(err.code)
+    throw err
+  }
 
   // When a caller explicitly targets an instance PID, probe matching socket files first so
   // an unrelated hung browser cannot block or fail commands pinned to a healthy instance.

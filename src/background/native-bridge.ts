@@ -1,7 +1,14 @@
 import { isSensitiveHeaderName, validateHeaderRow } from '../shared/compiler'
 import { explainSpaceRequest } from '../shared/explain'
 import { LANE_COLORS, NATIVE_HOST_NAME, deriveShortName, makeId } from '../shared/constants'
-import { currentGroup, findMatchingGroup, isUserGroup, spaceLabel, switchGroupPatch } from '../shared/groups'
+import {
+  currentGroup,
+  findMatchingGroup,
+  findSimilarHeaderGroup,
+  isUserGroup,
+  spaceLabel,
+  switchGroupPatch,
+} from '../shared/groups'
 import type { AgentPolicy, BridgeStatus, DomainFilter, HeaderRow, SpaceBinding, SpaceSummary } from '../shared/types'
 import { allowedHeader, isWindowAllowed } from './policy'
 import {
@@ -237,7 +244,15 @@ export class NativeBridgeController {
     filter: DomainFilter,
     fallbackColor: string | undefined,
     rawColor: unknown
-  ): Promise<{ presetId: string; name: string; shortName: string; color: string; savedHeaders: string[]; reused: boolean }> {
+  ): Promise<{
+    presetId: string
+    name: string
+    shortName: string
+    color: string
+    savedHeaders: string[]
+    reused: boolean
+    similarGroup?: string
+  }> {
     const name = String(rawName ?? '').trim()
     if (!name || name === '默认组')
       throw Object.assign(new Error('请提供有效的分组名称（不能为「默认组」）'), { code: 'INVALID_ARGUMENT' })
@@ -252,6 +267,7 @@ export class NativeBridgeController {
     const presets = await getPresets()
     const userGroups = presets.filter(isUserGroup)
     const existing = userGroups.find((pr) => pr.name.toLowerCase() === name.toLowerCase())
+    let similarGroup: string | undefined
     if (existing) {
       const hasProtected =
         existing.headers.some((h) => !allowedHeader(h.name)) || (existing.responseHeaders?.length ?? 0) > 0
@@ -273,6 +289,8 @@ export class NativeBridgeController {
           reused: true,
         }
       }
+      const similar = findSimilarHeaderGroup(userGroups, safeHeaders)
+      if (similar) similarGroup = similar.name
     }
     const color =
       typeof rawColor === 'string' && /^#[0-9a-f]{6}$/i.test(rawColor.trim())
@@ -289,7 +307,15 @@ export class NativeBridgeController {
       responseHeaders: [],
       filter,
     })
-    return { presetId, name, shortName, color, savedHeaders: safeHeaders.map((h) => h.name), reused: false }
+    return {
+      presetId,
+      name,
+      shortName,
+      color,
+      savedHeaders: safeHeaders.map((h) => h.name),
+      reused: false,
+      ...(similarGroup ? { similarGroup } : {}),
+    }
   }
 
   executeAgentCommand(env: NativeCommandEnvelope): Promise<unknown> {
@@ -592,7 +618,14 @@ export class NativeBridgeController {
         alias: nextAlias,
         revision,
         changed: changedNames,
-        ...(savedGroup ? { presetId: savedGroup.presetId, group: savedGroup.name, reusedGroup: savedGroup.reused } : {}),
+        ...(savedGroup
+          ? {
+              presetId: savedGroup.presetId,
+              group: savedGroup.name,
+              reusedGroup: savedGroup.reused,
+              ...(savedGroup.similarGroup ? { similarGroup: savedGroup.similarGroup } : {}),
+            }
+          : {}),
         paused: binding?.paused ?? false,
         filter: binding?.filter,
         ruleState,
@@ -651,6 +684,7 @@ export class NativeBridgeController {
         presetId: saved.presetId,
         group: saved.name,
         reusedGroup: saved.reused,
+        ...(saved.similarGroup ? { similarGroup: saved.similarGroup } : {}),
         shortName: saved.shortName,
         revision,
         ruleState,

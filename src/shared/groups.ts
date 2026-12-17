@@ -96,3 +96,13 @@ export function findMatchingGroup(
     (g) => g.id !== excludePresetId && groupContentSignature(g.headers, g.filter, g.responseHeaders ?? []) === targetSig
   )
 }
+
+export function findSimilarHeaderGroup(
+  groups: Preset[],
+  headers: HeaderRow[],
+  excludePresetId?: string | null
+): Preset | undefined {
+  if (!headers.some((h) => h.enabled && h.name.trim())) return undefined
+  const targetSig = normalizeHeaderSignature(headers)
+  return groups.find((g) => g.id !== excludePresetId && normalizeHeaderSignature(g.headers) === targetSig)
+}

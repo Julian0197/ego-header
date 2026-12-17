@@ -1,5 +1,5 @@
 import { DEFAULT_PRESETS, LANE_COLORS } from './constants'
-import type { DomainFilter, HeaderDraft, Preset, SpaceBinding, SpaceSummary, WindowTerm } from './types'
+import type { DomainFilter, HeaderDraft, HeaderRow, Preset, SpaceBinding, SpaceSummary, WindowTerm } from './types'
 
 export function spaceLabel(space: SpaceSummary, withId = false, term: WindowTerm = 'Space') {
   const id = `${term} ${space.windowId}`
@@ -45,4 +45,54 @@ export function switchGroupPatch(
     filter: allSites,
   }
   return { ...(target ?? (preset ? draft(preset, id) : empty)), drafts: remaining }
+}
+
+function normalizeHeaderSignature(rows: HeaderRow[] = []): string {
+  const byName = new Map<string, [string, string, string]>()
+  for (const row of rows) {
+    if (!row.enabled) continue
+    const name = row.name.trim().toLowerCase()
+    if (!name) continue
+    byName.set(name, [name, row.operation, row.operation === 'set' ? row.value : ''])
+  }
+  return JSON.stringify([...byName.values()].sort((a, b) => a[0].localeCompare(b[0])))
+}
+
+function normalizeFilterSignature(filter: DomainFilter): string {
+  const domains =
+    filter.mode === 'domains'
+      ? [...new Set(filter.domains.map((d) => d.trim().toLowerCase()).filter(Boolean))].sort()
+      : []
+  const rules = (filter.rules ?? [])
+    .map((r) => [r.mode, r.type, r.value.trim()])
+    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+  return JSON.stringify({ mode: filter.mode, domains, rules })
+}
+
+export function groupContentSignature(
+  headers: HeaderRow[],
+  filter: DomainFilter,
+  responseHeaders: HeaderRow[] = []
+): string {
+  return JSON.stringify([
+    normalizeHeaderSignature(headers),
+    normalizeFilterSignature(filter),
+    normalizeHeaderSignature(responseHeaders),
+  ])
+}
+
+export function findMatchingGroup(
+  groups: Preset[],
+  headers: HeaderRow[],
+  filter: DomainFilter,
+  responseHeaders: HeaderRow[] = [],
+  excludePresetId?: string | null
+): Preset | undefined {
+  const hasAny =
+    headers.some((h) => h.enabled && h.name.trim()) || responseHeaders.some((h) => h.enabled && h.name.trim())
+  if (!hasAny) return undefined
+  const targetSig = groupContentSignature(headers, filter, responseHeaders)
+  return groups.find(
+    (g) => g.id !== excludePresetId && groupContentSignature(g.headers, g.filter, g.responseHeaders ?? []) === targetSig
+  )
 }

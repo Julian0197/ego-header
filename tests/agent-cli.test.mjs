@@ -358,3 +358,17 @@ test('egoh set --name --group, rename and save-group forward explicit targets an
     ]
   )
 })
+
+test('egoh delete-group deletes on unique instance and requires --instance when ambiguous', async (t) => {
+  const { tmp, cli } = fixture(t)
+  const ego = await fakeInstance(t, tmp, 200, 'Ego Lite', [space])
+  await cli('delete-group', '1215 工作台修复')
+  assert.deepEqual(ego[0].cmd, 'groups.delete')
+  assert.deepEqual(ego[0].params, { name: '1215 工作台修复' })
+
+  const chrome = await fakeInstance(t, tmp, 100, 'Chrome', [space])
+  await assert.rejects(cli('delete-group', '1215 工作台修复'), /AMBIGUOUS_SPACE/)
+  await cli('delete-group', '--instance', '200', '1215 工作台修复')
+  assert.equal(chrome.length, 0)
+  assert.equal(ego.length, 2)
+})

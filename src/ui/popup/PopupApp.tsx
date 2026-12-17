@@ -5,7 +5,7 @@ import { TrafficControls } from '../components/TrafficControls'
 import { WindowLabel } from '../components/WindowLabel'
 import { ArrowUpRight, Bot, RefreshCw, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ExtensionSnapshot } from '../../shared/types'
+import type { ExtensionSnapshot, Preset } from '../../shared/types'
 import { HeaderEditor, type HeaderEditorHandle } from '../components/HeaderEditor'
 import { StatusPill, ToastBanner } from '../components/Primitives'
 import { SiteDataPanel } from '../components/SiteDataPanel'
@@ -83,6 +83,17 @@ export function PopupApp() {
       setToast({ msg: '已撤销上一步修改', tone: 'info' })
     } catch (err) {
       setToast({ msg: err instanceof Error ? err.message : '撤销失败', tone: 'error' })
+    }
+  }
+
+  const handleDeleteGroup = async (preset: Preset) => {
+    try {
+      const next = await sendRuntimeMessage<ExtensionSnapshot>({ type: 'DELETE_PRESET', presetId: preset.id })
+      setSnapshot(next)
+      setSavingPreset(false)
+      setToast({ msg: `已删除组「${preset.name}」`, tone: 'info' })
+    } catch (err) {
+      setToast({ msg: err instanceof Error ? err.message : '删除失败', tone: 'error' })
     }
   }
 
@@ -232,6 +243,7 @@ export function PopupApp() {
                 setSavingPreset(false)
                 await createGroup(name, color)
               }}
+              onDelete={handleDeleteGroup}
               binding={binding}
               onChange={(id) => {
                 setSavingPreset(false)
@@ -291,7 +303,13 @@ export function PopupApp() {
                 binding={binding}
                 editor={editor}
                 preset={group}
+                groups={groups}
                 term={term}
+                onReuse={async (existing) => {
+                  setSavingPreset(false)
+                  await switchGroup(existing.id)
+                  setToast({ msg: `已复用「${existing.name}」`, tone: 'info' })
+                }}
                 onSaved={(next, msg) => {
                   setSnapshot(next)
                   setSavingPreset(false)

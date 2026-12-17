@@ -367,6 +367,21 @@ export async function savePresetRecord(input: Omit<Preset, 'id' | 'updatedAt'> &
 export async function deletePresetRecord(presetId: string): Promise<Preset[]> {
   const presets = (await getPresets()).filter((p) => p.id !== presetId)
   await setPresets(presets)
+  const bindings = await getBindings()
+  let changed = false
+  for (const binding of Object.values(bindings)) {
+    if (binding.presetId === presetId) {
+      binding.presetId = null
+      changed = true
+    }
+    if (binding.drafts?.some((d) => d.presetId === presetId)) {
+      binding.drafts = binding.drafts.filter((d) => d.presetId !== presetId)
+      changed = true
+    }
+  }
+  if (changed) {
+    await chrome.storage.session.set({ [STORAGE_KEYS.SESSION_BINDINGS]: bindings })
+  }
   return presets
 }
 

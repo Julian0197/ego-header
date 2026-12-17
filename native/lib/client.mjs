@@ -209,6 +209,20 @@ export async function sendBridgeCommand(cmd, params = {}, options = {}) {
     }
   }
 
+  // Profile-level group deletion routes directly to a single browser instance (no --space needed)
+  if (cmd === 'groups.delete') {
+    if (hosts.length > 1) {
+      throw Object.assign(new Error('检测到多个浏览器实例，请用 --instance PID 指定要删除分组的浏览器'), {
+        code: 'AMBIGUOUS_SPACE',
+      })
+    }
+    const lastRes = await querySocket(hosts[0].socketPath, { type: 'command', actor, cmd, params })
+    if (lastRes.ok) return lastRes.data
+    const err = new Error(lastRes?.error || '执行命令失败')
+    err.code = lastRes?.code || 'COMMAND_FAILED'
+    throw err
+  }
+
   const { host, windowId } = await resolveSpace(hosts, actor, params.space, options.instancePid, cmd)
   const lastRes = await querySocket(host.socketPath, {
     type: 'command',

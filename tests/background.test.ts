@@ -864,3 +864,50 @@ it('allows Agent to rename a Space and save allowlisted headers as a named group
   expect(JSON.stringify(createdGroup)).not.toContain('SECRET')
   expect(snap.spaces[0].binding?.presetId).toBe(saved.presetId)
 })
+
+it('reuses an existing group with identical headers and filter, and supports deleting non-sensitive groups safely', async () => {
+  const first = (await agent('headers.set', {
+    headers: [header('x-use-ppe', '1'), header('x-tt-env', 'ppe_canvas')],
+    group: 'N2 画布',
+  })) as { presetId: string; group: string; reusedGroup: boolean }
+  expect(first).toMatchObject({ group: 'N2 画布', reusedGroup: false })
+
+  // Different order + different casing + different requested group name -> reuses N2 画布!
+  const second = (await agent('headers.set', {
+    space: 2,
+    headers: [header('X-TT-ENV', 'ppe_canvas'), header('X-USE-PPE', '1')],
+    group: 'N2 10.9% PPE 验收',
+  })) as { presetId: string; group: string; reusedGroup: boolean }
+  expect(second).toMatchObject({ presetId: first.presetId, group: 'N2 画布', reusedGroup: true })
+
+  // spaces.list exposes non-sensitive enabled headers on presets
+  const listed = (await agent('spaces.list')) as {
+    presets: Array<{ name: string; headers: Array<{ name: string; value: string }> }>
+  }
+  expect(listed.presets.filter((p) => p.name.includes('N2'))).toHaveLength(1)
+  expect(listed.presets[0].headers).toEqual([
+    { name: 'x-use-ppe', value: '1', operation: 'set' },
+    { name: 'x-tt-env', value: 'ppe_canvas', operation: 'set' },
+  ])
+
+  // Deleting an active group detaches presetId while preserving live headers
+  const deleted = await agent('groups.delete', { name: 'N2 画布' })
+  expect(deleted).toEqual({ deleted: 'N2 画布', presetId: first.presetId })
+  const after = await snapshot()
+  expect(after.presets.some((p) => p.id === first.presetId)).toBe(false)
+  expect(after.spaces[0].binding?.presetId).toBeNull()
+  expect(after.spaces[0].binding?.headers.map((h) => h.name)).toEqual(['x-use-ppe', 'x-tt-env'])
+
+  // Protected group with sensitive header cannot be deleted by Agent
+  await request({
+    type: 'SAVE_PRESET',
+    preset: {
+      name: '敏感分组',
+      color: '#0284c7',
+      shortName: 'SEC',
+      filter: filter('a.test'),
+      headers: [header('Authorization', 'Bearer SECRET')],
+    },
+  })
+  await expect(agent('groups.delete', { name: '敏感分组' })).rejects.toMatchObject({ code: 'SENSITIVE_HEADER_BLOCKED' })
+})

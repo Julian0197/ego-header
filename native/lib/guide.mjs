@@ -17,6 +17,7 @@ export function guide() {
   egoh unset --instance PID --space WINDOW_ID --rev REV x-tt-env
   egoh rename --instance PID --space WINDOW_ID --rev REV "1215 工作台修复"
   egoh save-group --instance PID --space WINDOW_ID --rev REV "1215 工作台修复"
+  egoh delete-group --instance PID "1215 工作台修复"
   egoh pause --instance PID --space WINDOW_ID --rev REV
   egoh resume --instance PID --space WINDOW_ID --rev REV
   egoh use --instance PID --space WINDOW_ID --rev REV "回归组"
@@ -24,7 +25,7 @@ export function guide() {
 
 行为说明
 - set 一次可改多个非敏感请求头，保留其余配置。新 Space 省略 --domain 时默认对整个 Space 所有站点生效（与弹窗一致）；传入一个或多个 --domain 可限定域名，传 --domain all 可恢复全部站点。
-- set 同时传入 --name 与 --group 时，会在同一次操作中完成设头、命名 Space 并保存命名分组，方便用户直接切入复验。
+- set 同时传入 --name 与 --group 时，会在同一次操作中完成设头、命名 Space 并保存分组；若已有分组与当前 Header + Filter 完全一致，会自动复用该已有组（reusedGroup: true），不重复建组。一次性联调通常只传 --name 即可，不必每次建新组；清理旧组用 delete-group。
 - installed 表示浏览器已安装规则；pending 或覆盖为 0 时用 egoh explain 本地干跑诊断，实际分流仍以网络或服务端证据为准。
 - 暂停用 pause（保留输入），解除绑定用 use off，删除同名行用 unset。
 

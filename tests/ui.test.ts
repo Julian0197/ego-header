@@ -891,3 +891,94 @@ it('offers recent window aliases, non-sensitive value datalists, and 1-click cur
   await act(async () => chip.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })))
   expect(sendMessage).toHaveBeenLastCalledWith({ type: 'RENAME_SPACE', windowId: 5, name: '资金联调' })
 })
+
+it('deletes a group inline from the Popup dropdown and suggests reusing an identical group when saving', async () => {
+  const { PopupApp } = await import('../src/ui/popup/PopupApp')
+  const existingGroup = {
+    id: 'g_n2',
+    name: 'N2 画布',
+    shortName: 'N2',
+    color: '#0284c7',
+    headers: [
+      { id: 'gh1', enabled: true, name: 'x-use-ppe', value: '1', operation: 'set' as const },
+      { id: 'gh2', enabled: true, name: 'x-tt-env', value: 'ppe_canvas', operation: 'set' as const },
+    ],
+    filter: { mode: 'all' as const, domains: [] },
+    updatedAt: 100,
+  }
+  const snap = {
+    currentWindowId: 5,
+    windowTerm: 'Space' as const,
+    presets: [existingGroup],
+    agentPolicy: { blockedWindowIds: [], allowedDomains: [] },
+    bridgeStatus: { connected: true, failed: false },
+    auditLog: [],
+    syncError: null,
+    lastUndoByWindow: {},
+    spaces: [
+      {
+        windowId: 5,
+        name: 'Space 5',
+        tabCount: 1,
+        activeTabId: 1,
+        activeTabOrigin: 'https://a.test',
+        tabs: [],
+        agentAllowed: true,
+        binding: {
+          windowId: 5,
+          alias: '',
+          presetId: null,
+          shortName: 'CUST',
+          color: '#345bd2',
+          paused: false,
+          headers: [
+            { id: 'h1', enabled: true, name: 'X-TT-Env', value: 'ppe_canvas', operation: 'set' as const },
+            { id: 'h2', enabled: true, name: 'x-use-ppe', value: '1', operation: 'set' as const },
+          ],
+          filter: { mode: 'all' as const, domains: [] },
+          revision: 1,
+          updatedAt: 1,
+          updatedBy: 'user' as const,
+        },
+      },
+    ],
+  }
+  const sendMessage = vi.fn(async (msg: { type: string }) => ({
+    ok: true,
+    data: msg.type === 'UPDATE_BINDING' ? { snapshot: snap } : snap,
+  }))
+  vi.stubGlobal('chrome', {
+    runtime: { sendMessage, onMessage: { addListener: vi.fn(), removeListener: vi.fn() } },
+    tabs: { query: async () => [{ id: 1, windowId: 5 }] },
+  })
+  await act(async () => root.render(createElement(PopupApp)))
+
+  // 1. SavePresetForm detects identical group and lets user click 直接复用
+  const saveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+    b.textContent?.includes('保存为组')
+  )!
+  await act(async () => saveBtn.click())
+  expect(container.textContent).toContain('已有相同配置的组「N2 画布」')
+  const reuseBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+    b.textContent?.includes('直接复用')
+  )!
+  await act(async () => reuseBtn.click())
+  expect(sendMessage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'UPDATE_BINDING',
+      windowId: 5,
+      patch: expect.objectContaining({ presetId: 'g_n2' }),
+    })
+  )
+
+  // 2. GroupPicker dropdown inline 2-click delete sends DELETE_PRESET
+  const picker = container.querySelector<HTMLButtonElement>('button[aria-label="切换 Header 组"]')!
+  await act(async () => picker.click())
+  const delIcon = document.body.querySelector<HTMLButtonElement>('button[aria-label="删除组 N2 画布"]')!
+  expect(delIcon).toBeTruthy()
+  await act(async () => delIcon.click())
+  const confirmDel = document.body.querySelector<HTMLButtonElement>('button[aria-label="确认删除 N2 画布"]')!
+  expect(confirmDel).toBeTruthy()
+  await act(async () => confirmDel.click())
+  expect(sendMessage).toHaveBeenLastCalledWith({ type: 'DELETE_PRESET', presetId: 'g_n2' })
+})

@@ -109,15 +109,12 @@ export function DashboardApp() {
   }
 
   const handleDeletePreset = async (preset: Preset) => {
-    if (snapshot?.spaces.some((s) => s.binding?.presetId === preset.id)) {
-      setToast({ msg: '这个组正在使用，请先切换到其他组', tone: 'warn' })
-      return
-    }
     const next = await sendRuntimeMessage<ExtensionSnapshot>({
       type: 'DELETE_PRESET',
       presetId: preset.id,
     })
     setSnapshot(next)
+    setSavingPreset(false)
     setToast({ msg: `已删除组「${preset.name}」`, tone: 'info' })
   }
 
@@ -314,7 +311,7 @@ export function DashboardApp() {
                     <button
                       type="button"
                       onClick={() => void handleDeletePreset(preset)}
-                      className="cursor-pointer border-0 bg-transparent p-1 text-slate-400 opacity-0 hover:text-rose-600 group-hover:opacity-100"
+                      className="cursor-pointer border-0 bg-transparent p-1 text-slate-400 opacity-50 hover:text-rose-600 group-hover:opacity-100"
                       title="删除组"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -447,6 +444,7 @@ export function DashboardApp() {
                     binding={binding}
                     groups={groups}
                     onChange={selectGroup}
+                    onDelete={handleDeletePreset}
                     onCreate={async (name, color) => {
                       setSavingPreset(false)
                       await createGroup(name, color)
@@ -499,7 +497,13 @@ export function DashboardApp() {
                 binding={binding}
                 editor={editor}
                 preset={group}
+                groups={groups}
                 term={term}
+                onReuse={async (existing) => {
+                  setSavingPreset(false)
+                  await switchGroup(existing.id)
+                  setToast({ msg: `已复用「${existing.name}」`, tone: 'info' })
+                }}
                 onSaved={(next, msg) => {
                   setSnapshot(next)
                   setSavingPreset(false)

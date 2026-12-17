@@ -47,11 +47,13 @@ export function GroupPicker({
   groups,
   onChange,
   onCreate,
+  onDelete,
 }: {
   binding: SpaceBinding | null
   groups: Preset[]
   onChange: (id: string | null) => void
   onCreate: CreateGroup
+  onDelete?: (preset: Preset) => Promise<void> | void
 }) {
   const [creating, setCreating] = useState(false)
   return (
@@ -64,9 +66,17 @@ export function GroupPicker({
           options={[
             { value: 'create', label: '＋ 新建组' },
             { value: '', label: '默认组' },
-            ...groups.map((p) => ({ value: p.id, label: p.name })),
+            ...groups.map((p) => ({ value: p.id, label: p.name, deletable: Boolean(onDelete) })),
           ]}
           onChange={(id) => (id === 'create' ? setCreating(true) : onChange(id || null))}
+          onDelete={
+            onDelete
+              ? (opt) => {
+                  const found = groups.find((p) => p.id === opt.value)
+                  if (found) void onDelete(found)
+                }
+              : undefined
+          }
         />
       )}
       <button

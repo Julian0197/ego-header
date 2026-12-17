@@ -40,7 +40,8 @@ Usage (可用 --instance <PID> 指定实例，写操作必须指定 --space 或 
                                                          设置非敏感 Header（可一步命名 Space 并保存分组）
   egoh unset [--space <id|alias>] key [...]              移除一个或多个非敏感 Header
   egoh rename [--space <id|alias>] <name>                为目标 Space 命名（便于人类识别与复验）
-  egoh save-group [--space <id|alias>] <name>            将当前 Space 的非敏感 Header 保存为命名分组
+  egoh save-group [--space <id|alias>] <name>            将当前 Space 的非敏感 Header 保存为命名分组（同配置自动复用）
+  egoh delete-group [--instance <PID>] <name|id>         删除指定的非敏感命名分组
   egoh use [--space <id|alias>] <preset|off>             切换组或解除绑定
   egoh pause|resume [--space <id|alias>]                 暂停或恢复，保留输入与勾选
   egoh undo [--space <id|alias>] [--ref <undoId>]        撤销上一次变更
@@ -79,6 +80,7 @@ async function runCli([cmd, ...args]) {
     unset: change,
     rename: { ...change, name: string },
     'save-group': { ...change, name: string, color: string },
+    'delete-group': { ...instance, 'ego-space': string, name: string },
     undo: { ...change, ref: string },
   }
   if (!Object.hasOwn(options, cmd)) throw new Error(`未知子命令 ${cmd}，运行 egoh --help 查看帮助`)
@@ -97,7 +99,7 @@ async function runCli([cmd, ...args]) {
   const rawSpace = v['ego-space']
   if (rawSpace !== undefined && v.space !== undefined) throw new Error('--space 和 --ego-space 只能选一个')
   if (v.space !== undefined && !v.space.trim()) throw new Error('--space 不能为空')
-  if (!['set', 'unset', 'use', 'explain', 'rename', 'save-group'].includes(cmd) && items.length)
+  if (!['set', 'unset', 'use', 'explain', 'rename', 'save-group', 'delete-group'].includes(cmd) && items.length)
     throw new Error(`${cmd} 不接受额外参数`)
   if (cmd === 'skill') return console.log(guide())
   if (cmd === 'install-host') return print({ ok: true, ...installNativeHost({ extensionId: v['extension-id'] }) })
@@ -196,6 +198,8 @@ async function runCli([cmd, ...args]) {
       return print(await send('space.rename', { space, name: one(v.name), expectedRev }))
     case 'save-group':
       return print(await send('groups.save', { space, name: one(v.name), color: v.color, expectedRev }))
+    case 'delete-group':
+      return print(await send('groups.delete', { name: one(v.name) }))
     case 'undo':
       return print(await send('undo', { space, undoId: v.ref, expectedRev }))
   }

@@ -52,7 +52,8 @@ egoh explain --instance 12345 --space 56789 https://api.example.test/api/order \
 
 | 命令 / Option | 行为 | Behavior |
 | --- | --- | --- |
-| `set` | 更新最后一条同名勾选行，可同时命名窗口和保存组。 | Updates the last checked match. Use `--name` and `--group` to name the window and save a group. |
+| `set` | 更新最后一条同名勾选行，可同时命名窗口和保存组（同 Header + Filter 自动复用已有组）。 | Updates the last checked match. Use `--name` and `--group` to name the window and save/reuse a matching group. |
+| `delete-group` | 删除指定的非敏感命名分组。 | Deletes a non-sensitive saved group. |
 | `--domain` | 省略时保留已有过滤条件，新窗口默认全部站点生效。传主机名收窄，传 `all` 放开。 | Omit to keep current filters. A fresh window defaults to all sites. Pass a host to narrow scope or `all` to clear the domain restriction. |
 | `unset` | 删除所有同名行，包括未勾选行。 | Removes all matching rows, including unchecked ones. |
 | `pause` / `resume` | 暂停或恢复，保留输入。 | Pauses or resumes without losing inputs. |
@@ -65,6 +66,7 @@ egoh explain --instance 12345 --space 56789 https://api.example.test/api/order \
 ```bash
 egoh rename --space Checkout --rev REV Orders
 egoh save-group --space Checkout --rev REV Staging
+egoh delete-group --instance 12345 Staging
 egoh unset --space Checkout --rev REV x-tt-env
 egoh pause --space Checkout --rev REV
 egoh resume --space Checkout --rev REV

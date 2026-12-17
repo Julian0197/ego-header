@@ -1,6 +1,7 @@
 import { useState, type RefObject } from 'react'
 import { isSensitiveHeaderName } from '../../shared/compiler'
 import { LANE_COLORS, deriveShortName } from '../../shared/constants'
+import { findMatchingGroup } from '../../shared/groups'
 import type { ExtensionSnapshot, Preset, SpaceBinding, WindowTerm } from '../../shared/types'
 import { sendRuntimeMessage } from '../hooks/useEgoHeader'
 import type { HeaderEditorHandle } from './HeaderEditor'
@@ -27,15 +28,19 @@ export function GroupColors({ color, onChange }: { color: string; onChange: (val
 export function SavePresetForm({
   binding,
   preset,
+  groups = [],
   editor,
   onSaved,
+  onReuse,
   onCancel,
   term = 'Space',
 }: {
   binding: SpaceBinding
   preset?: Preset
+  groups?: Preset[]
   editor: RefObject<HeaderEditorHandle | null>
   onSaved: (next: ExtensionSnapshot, message: string) => void
+  onReuse?: (existing: Preset) => Promise<void> | void
   onCancel: () => void
   term?: WindowTerm
 }) {
@@ -47,6 +52,9 @@ export function SavePresetForm({
   const hasSensitive = [...binding.headers, ...(binding.responseHeaders ?? [])].some((h) =>
     isSensitiveHeaderName(h.name)
   )
+  const duplicate = !updating
+    ? findMatchingGroup(groups, binding.headers, binding.filter, binding.responseHeaders ?? [], preset?.id)
+    : undefined
 
   const save = async (overwrite?: Preset) => {
     const title = overwrite?.name ?? name.trim()
@@ -89,6 +97,21 @@ export function SavePresetForm({
         {preset ? '保留组名可更新当前组，改名可另存为新组。' : `保存到本机后，可在其他 ${term} 或重启后复用这组 Header。`}
         {hasSensitive && <span className="block text-amber-800">敏感值也会以明文保存，包括未勾选的行。</span>}
       </p>
+      {duplicate && onReuse && (
+        <div className="flex w-full items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/85 px-2.5 py-1.5 text-caption text-sky-900">
+          <span className="min-w-0 truncate">
+            已有相同配置的组「<strong>{duplicate.name}</strong>」
+          </span>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void onReuse(duplicate)}
+            className="ego-btn shrink-0 !border-sky-300 !bg-white !px-2 !py-0.5 !text-caption text-sky-800"
+          >
+            直接复用
+          </button>
+        </div>
+      )}
       <input
         autoFocus
         aria-label="组名称"

@@ -1,12 +1,13 @@
 import { isSensitiveHeaderName, validateHeaderRow } from '../shared/compiler'
 import { explainSpaceRequest } from '../shared/explain'
 import { LANE_COLORS, NATIVE_HOST_NAME, deriveShortName, makeId } from '../shared/constants'
-import { currentGroup, isUserGroup, spaceLabel, switchGroupPatch } from '../shared/groups'
+import { currentGroup, findMatchingGroup, isUserGroup, spaceLabel, switchGroupPatch } from '../shared/groups'
 import type { AgentPolicy, BridgeStatus, DomainFilter, HeaderRow, SpaceBinding, SpaceSummary } from '../shared/types'
 import { allowedHeader, isWindowAllowed } from './policy'
 import {
   appendAudit,
   changeSpace,
+  deletePresetRecord,
   serialize,
   type SyncRules,
   getAgentPolicy,
@@ -236,7 +237,7 @@ export class NativeBridgeController {
     filter: DomainFilter,
     fallbackColor: string | undefined,
     rawColor: unknown
-  ): Promise<{ presetId: string; name: string; shortName: string; color: string; savedHeaders: string[] }> {
+  ): Promise<{ presetId: string; name: string; shortName: string; color: string; savedHeaders: string[]; reused: boolean }> {
     const name = String(rawName ?? '').trim()
     if (!name || name === '默认组')
       throw Object.assign(new Error('请提供有效的分组名称（不能为「默认组」）'), { code: 'INVALID_ARGUMENT' })
@@ -249,7 +250,8 @@ export class NativeBridgeController {
       throw Object.assign(new Error('当前 Space 没有可保存的非敏感 Header'), { code: 'INVALID_ARGUMENT' })
     }
     const presets = await getPresets()
-    const existing = presets.filter(isUserGroup).find((pr) => pr.name.toLowerCase() === name.toLowerCase())
+    const userGroups = presets.filter(isUserGroup)
+    const existing = userGroups.find((pr) => pr.name.toLowerCase() === name.toLowerCase())
     if (existing) {
       const hasProtected =
         existing.headers.some((h) => !allowedHeader(h.name)) || (existing.responseHeaders?.length ?? 0) > 0
@@ -257,6 +259,19 @@ export class NativeBridgeController {
         throw Object.assign(new Error(`分组「${existing.name}」包含敏感请求头或响应规则，Agent 不能覆盖`), {
           code: 'SENSITIVE_HEADER_BLOCKED',
         })
+      }
+    } else {
+      // Reuse an existing saved group if it already has identical effective headers & filter
+      const identical = findMatchingGroup(userGroups, safeHeaders, filter, [])
+      if (identical) {
+        return {
+          presetId: identical.id,
+          name: identical.name,
+          shortName: identical.shortName,
+          color: identical.color,
+          savedHeaders: safeHeaders.map((h) => h.name),
+          reused: true,
+        }
       }
     }
     const color =
@@ -274,7 +289,7 @@ export class NativeBridgeController {
       responseHeaders: [],
       filter,
     })
-    return { presetId, name, shortName, color, savedHeaders: safeHeaders.map((h) => h.name) }
+    return { presetId, name, shortName, color, savedHeaders: safeHeaders.map((h) => h.name), reused: false }
   }
 
   executeAgentCommand(env: NativeCommandEnvelope): Promise<unknown> {
@@ -320,8 +335,46 @@ export class NativeBridgeController {
           name: pr.name,
           shortName: pr.shortName,
           domains: pr.filter.mode === 'all' ? ['*'] : pr.filter.domains,
+          headers: pr.headers
+            .filter((h) => h.enabled && allowedHeader(h.name))
+            .map((h) => ({ name: h.name, value: h.value, operation: h.operation })),
         })),
       }
+    }
+
+    if (env.cmd === 'groups.delete') {
+      const query = String(p.name ?? p.preset ?? '').trim()
+      if (!query || query === '默认组') {
+        throw Object.assign(new Error('请指定要删除的分组名称或 ID（不能删除「默认组」）'), {
+          code: 'INVALID_ARGUMENT',
+        })
+      }
+      const groups = (await getPresets()).filter(isUserGroup)
+      const byId = groups.find((pr) => pr.id === query)
+      const matches = byId ? [byId] : groups.filter((pr) => pr.name.toLowerCase() === query.toLowerCase())
+      if (matches.length > 1) {
+        throw Object.assign(new Error('存在多个同名分组，请使用 presetId 删除'), { code: 'AMBIGUOUS_GROUP' })
+      }
+      const found = matches[0]
+      if (!found) {
+        throw Object.assign(new Error(`未找到分组「${query}」`), { code: 'GROUP_NOT_FOUND' })
+      }
+      const hasProtected =
+        found.headers.some((h) => !allowedHeader(h.name)) || (found.responseHeaders?.length ?? 0) > 0
+      if (hasProtected) {
+        throw Object.assign(new Error(`分组「${found.name}」包含敏感请求头或响应规则，Agent 不能删除`), {
+          code: 'SENSITIVE_HEADER_BLOCKED',
+        })
+      }
+      await deletePresetRecord(found.id)
+      await appendAudit({
+        actor,
+        action: 'groups.delete',
+        summary: `删除分组「${found.name}」`,
+        ok: true,
+      })
+      this.callbacks.notifyUi()
+      return { deleted: found.name, presetId: found.id }
     }
 
     const target = await this.resolveAuthorizedWindow(p.space, policy)
@@ -539,7 +592,7 @@ export class NativeBridgeController {
         alias: nextAlias,
         revision,
         changed: changedNames,
-        ...(savedGroup ? { presetId: savedGroup.presetId, group: savedGroup.name } : {}),
+        ...(savedGroup ? { presetId: savedGroup.presetId, group: savedGroup.name, reusedGroup: savedGroup.reused } : {}),
         paused: binding?.paused ?? false,
         filter: binding?.filter,
         ruleState,
@@ -597,6 +650,7 @@ export class NativeBridgeController {
         alias: spaceLabel(target),
         presetId: saved.presetId,
         group: saved.name,
+        reusedGroup: saved.reused,
         shortName: saved.shortName,
         revision,
         ruleState,

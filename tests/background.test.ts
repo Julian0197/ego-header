@@ -377,7 +377,7 @@ it('does not apply a response-only preset through the native bridge', async () =
   expect(rules[0].action.responseHeaders?.[0].value).toBe("img-src 'self'")
 })
 
-it('retains checked and unchecked rows in a window, and restores only saved presets after restarting', async () => {
+it('retains checked and unchecked rows in a window, restores Space bindings on restart, and applies saved presets', async () => {
   const headers = [header('x-first'), { ...header('x-second'), enabled: false }, header('x-third')]
   await patch(1, { headers, filter: filter('a.test') })
   const current = await snapshot()
@@ -390,13 +390,16 @@ it('retains checked and unchecked rows in a window, and restores only saved pres
   const presetId = saved.presets.find((p) => p.name === 'Checked')!.id
   await patch(1, { headers: [header('x-other')] })
   await chrome.storage.session.clear()
-  expect((await snapshot()).spaces.every((s) => !s.binding)).toBe(true)
-  expect(rules).toHaveLength(0)
+  rules = []
+  const restored = await snapshot()
+  expect(restored.spaces.find((s) => s.windowId === 1)?.binding?.headers).toEqual([header('x-other')])
+  expect(restored.spaces.find((s) => s.windowId === 2)?.binding).toBeNull()
+  expect(rules).toHaveLength(1)
   await request({ type: 'APPLY_PRESET', windowId: 2, presetId })
   expect((await getBindings())[2]).toMatchObject({ headers, filter: filter('a.test') })
-  expect(rules).toHaveLength(1)
-  expect(rules[0].condition.tabIds).toEqual([22])
-  expect(rules[0].action.requestHeaders?.map((h) => h.header)).toEqual(['x-first', 'x-third'])
+  expect(rules).toHaveLength(2)
+  expect(rules[1].condition.tabIds).toEqual([22])
+  expect(rules[1].action.requestHeaders?.map((h) => h.header)).toEqual(['x-first', 'x-third'])
 })
 
 it('switches local Header edits without resetting the Space checkbox or leaking inactive rows', async () => {
@@ -919,4 +922,32 @@ it('reuses an existing group with identical headers and filter, and supports del
     },
   })
   await expect(agent('groups.delete', { name: '敏感分组' })).rejects.toMatchObject({ code: 'SENSITIVE_HEADER_BLOCKED' })
+})
+
+it('automatically restores Space bindings, aliases and DNR rules after browser restart with new windowIds', async () => {
+  await request({ type: 'RENAME_SPACE', windowId: 1, name: 'N2 画布' })
+  await patch(1, { headers: [header('x-use-ppe', '1'), header('x-tt-env', 'ppe_canvas')], filter: filter('a.test') })
+  expect(rules).toHaveLength(1)
+
+  // Simulate Ego Lite restart: session storage & DNR rules wiped, and restored Space gets brand new windowId 901 & tabId 911
+  await chrome.storage.session.clear()
+  rules = []
+  tabs.splice(0, tabs.length, { id: 911, windowId: 901, url: 'https://a.test/path', active: true })
+
+  const restored = await snapshot()
+  expect(restored.spaces[0].windowId).toBe(901)
+  expect(restored.spaces[0].name).toBe('N2 画布')
+  expect(restored.spaces[0].binding?.headers.map((h) => h.value)).toEqual(['1', 'ppe_canvas'])
+  expect(restored.spaces[0].ruleInstalled).toBe(true)
+  expect(rules).toHaveLength(1)
+  expect(rules[0].condition.tabIds).toEqual([911])
+
+  // Explicit user unbind clears persisted record so it does not zombie-resurrect on next restart
+  await request({ type: 'UNBIND_SPACE', windowId: 901 })
+  await request({ type: 'RENAME_SPACE', windowId: 901, name: '' })
+  await chrome.storage.session.clear()
+  rules = []
+  const afterClear = await snapshot()
+  expect(afterClear.spaces[0].binding).toBeNull()
+  expect(rules).toHaveLength(0)
 })

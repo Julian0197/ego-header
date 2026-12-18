@@ -2,6 +2,13 @@ import { assertAgentChange } from './policy'
 import { validateTraffic } from '../shared/traffic'
 import { isSensitiveHeaderName, parseDomainFilter, validateHeaderRow } from '../shared/compiler'
 import {
+  extractWindowFingerprint,
+  matchPersistedSpaces,
+  sanitizeRestoredBinding,
+  type PersistedSpaceRecord,
+  type WindowFingerprint,
+} from '../shared/recovery'
+import {
   DEFAULT_PRESETS,
   LANE_COLORS,
   STORAGE_KEYS,
@@ -12,6 +19,155 @@ import type { AgentPolicy, AuditEntry, Preset, SpaceBinding, UndoRecord, WindowT
 
 const MAX_UNDO_PER_WINDOW = 15
 const MAX_AUDIT_ENTRIES = 60
+const MAX_PERSISTED_SPACES = 20
+const PERSISTED_SPACE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const STARTUP_RECOVERY_WINDOW_MS = 30_000
+
+interface RecoverySessionState {
+  startedAt: number
+  restoredIds: string[]
+  touchedWindowIds: number[]
+}
+
+async function getRecoveryState(): Promise<RecoverySessionState> {
+  const res = await chrome.storage.session.get(STORAGE_KEYS.SESSION_RECOVERY)
+  const raw = res[STORAGE_KEYS.SESSION_RECOVERY] as Partial<RecoverySessionState> | undefined
+  return {
+    startedAt: typeof raw?.startedAt === 'number' ? raw.startedAt : Date.now(),
+    restoredIds: Array.isArray(raw?.restoredIds) ? raw.restoredIds : [],
+    touchedWindowIds: Array.isArray(raw?.touchedWindowIds) ? raw.touchedWindowIds : [],
+  }
+}
+
+async function markWindowTouched(windowId: number): Promise<void> {
+  const state = await getRecoveryState()
+  if (state.touchedWindowIds.includes(windowId)) return
+  state.touchedWindowIds = [...state.touchedWindowIds, windowId]
+  await chrome.storage.session.set({ [STORAGE_KEYS.SESSION_RECOVERY]: state })
+}
+
+export async function getPersistedSpaces(): Promise<PersistedSpaceRecord[]> {
+  const res = await chrome.storage.local.get(STORAGE_KEYS.PERSISTED_SPACES)
+  const raw = res[STORAGE_KEYS.PERSISTED_SPACES]
+  if (!Array.isArray(raw)) return []
+  const now = Date.now()
+  return (raw as PersistedSpaceRecord[]).filter(
+    (r) => r && typeof r.id === 'string' && typeof r.savedAt === 'number' && now - r.savedAt <= PERSISTED_SPACE_TTL_MS
+  )
+}
+
+export async function persistOpenSpaces(
+  windowsOverride?: chrome.windows.Window[],
+  preserveUnrestored = false
+): Promise<void> {
+  const windows = windowsOverride ?? (await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] }))
+  if (!windows.length) return
+  const [bindings, names, existing, recovery] = await Promise.all([
+    getBindings(),
+    getWindowNames(),
+    getPersistedSpaces(),
+    getRecoveryState(),
+  ])
+  const now = Date.now()
+  const openIds = new Set<number>()
+  const existingByWindow = new Map(existing.map((r) => [r.windowId, r]))
+  const next: PersistedSpaceRecord[] = []
+
+  const liveRecordIds: string[] = []
+  windows.forEach((win, idx) => {
+    const fp = extractWindowFingerprint(win, idx)
+    if (!fp) return
+    openIds.add(fp.windowId)
+    const binding = bindings[fp.windowId] ?? null
+    const customName = names[fp.windowId]
+    if (!binding && !customName) return
+    const prev = existingByWindow.get(fp.windowId)
+    const id = prev?.id ?? makeId('space')
+    liveRecordIds.push(id)
+    next.push({
+      id,
+      windowId: fp.windowId,
+      windowIndex: idx,
+      ...(customName ? { customName } : {}),
+      binding: binding ? clone(binding) : null,
+      tabUrls: fp.tabUrls,
+      tabOrigins: fp.tabOrigins,
+      savedAt: now,
+    })
+  })
+
+  // During startup recovery window, keep not-yet-restored records so late-loading windows can still match
+  if (preserveUnrestored && now - recovery.startedAt <= STARTUP_RECOVERY_WINDOW_MS) {
+    const usedIds = new Set(next.map((r) => r.id))
+    const restoredSet = new Set(recovery.restoredIds)
+    for (const r of existing) {
+      if (!openIds.has(r.windowId) && !usedIds.has(r.id) && !restoredSet.has(r.id)) {
+        next.push(r)
+      }
+    }
+  }
+
+  // Mark live-session records as already active in this session so they never cross-match onto other windows
+  const mergedRestored = [...new Set([...recovery.restoredIds, ...liveRecordIds])]
+  await Promise.all([
+    chrome.storage.local.set({ [STORAGE_KEYS.PERSISTED_SPACES]: next.slice(0, MAX_PERSISTED_SPACES) }),
+    chrome.storage.session.set({
+      [STORAGE_KEYS.SESSION_RECOVERY]: { ...recovery, restoredIds: mergedRestored },
+    }),
+  ])
+}
+
+export async function restorePersistedSpaces(
+  windows: chrome.windows.Window[]
+): Promise<{ restored: boolean; hasPending: boolean }> {
+  const existing = await getPersistedSpaces()
+  if (!existing.length) return { restored: false, hasPending: false }
+
+  const [bindings, names, recovery] = await Promise.all([getBindings(), getWindowNames(), getRecoveryState()])
+  const now = Date.now()
+  const restoredSet = new Set(recovery.restoredIds)
+  const pending = existing.filter((r) => !restoredSet.has(r.id) && (r.binding || r.customName))
+  if (!pending.length) return { restored: false, hasPending: false }
+  if (now - recovery.startedAt > STARTUP_RECOVERY_WINDOW_MS) return { restored: false, hasPending: false }
+
+  const openFingerprints = windows
+    .map((win, idx) => extractWindowFingerprint(win, idx))
+    .filter((fp): fp is WindowFingerprint => fp !== null)
+  const skipWindowIds = new Set<number>([
+    ...Object.keys(bindings).map(Number),
+    ...Object.keys(names).map(Number),
+    ...recovery.touchedWindowIds,
+  ])
+  const matches = matchPersistedSpaces(pending, openFingerprints, skipWindowIds)
+  if (!matches.length) {
+    // Persist initial startedAt so the 30s window is anchored cleanly in session storage
+    await chrome.storage.session.set({ [STORAGE_KEYS.SESSION_RECOVERY]: recovery })
+    return { restored: false, hasPending: true }
+  }
+
+  for (const { record, windowId, sameWindowId } of matches) {
+    if (record.binding) {
+      bindings[windowId] = sanitizeRestoredBinding(record.binding, windowId, sameWindowId)
+    }
+    if (record.customName) {
+      const taken = Object.entries(names).some(
+        ([id, n]) => Number(id) !== windowId && n.toLowerCase() === record.customName!.toLowerCase()
+      )
+      if (!taken) names[windowId] = record.customName
+    }
+    recovery.restoredIds.push(record.id)
+    if (!recovery.touchedWindowIds.includes(windowId)) recovery.touchedWindowIds.push(windowId)
+  }
+
+  await chrome.storage.session.set({
+    [STORAGE_KEYS.SESSION_BINDINGS]: bindings,
+    [STORAGE_KEYS.SESSION_NAMES]: names,
+    [STORAGE_KEYS.SESSION_RECOVERY]: recovery,
+  })
+  const remaining = pending.filter((r) => !recovery.restoredIds.includes(r.id))
+  await persistOpenSpaces(windows, remaining.length > 0)
+  return { restored: true, hasPending: remaining.length > 0 }
+}
 
 function clone<T>(val: T): T {
   return JSON.parse(JSON.stringify(val))
@@ -184,6 +340,8 @@ export async function renameWindow(windowId: number, name: string) {
     await recordWindowNameHistory(text)
   } else delete names[windowId]
   await chrome.storage.session.set({ [STORAGE_KEYS.SESSION_NAMES]: names })
+  await markWindowTouched(windowId)
+  await persistOpenSpaces()
 }
 
 export async function getBindings(): Promise<Record<number, SpaceBinding>> {
@@ -332,6 +490,8 @@ export async function changeSpace(windowId: number, change: Change, actor: 'user
   if (binding?.headers?.length) {
     await recordHeaderValueHistory(binding.headers)
   }
+  await markWindowTouched(windowId)
+  await persistOpenSpaces()
   const coveredTabs = sync.coveredTabsByWindow[windowId]?.length ?? 0
   const ruleState = !binding ? 'off' : binding.paused ? 'paused' : coveredTabs ? 'installed' : 'pending'
   return { binding, undo, revision, coveredTabs, ruleState }

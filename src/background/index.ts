@@ -28,7 +28,9 @@ import {
   getUndoMap,
   getWindowTerm,
   importPresetRecords,
+  persistOpenSpaces,
   pruneStaleWindows,
+  restorePersistedSpaces,
   setSpaceAccess,
   setWindowTerm,
   savePresetRecord,
@@ -37,6 +39,7 @@ import {
 const CONTEXT_MENU_OPEN_LINK = 'egoheader-open-link-in-space'
 
 let syncQueued = false
+let hasPendingRestore = false
 let lastCoveredTabsByWindow: Record<number, number[]> = {}
 let lastSyncError: string | null = null
 
@@ -127,11 +130,17 @@ async function updateBadge(tabId: number, text: string, color?: string) {
 export async function scheduleSync(change?: Parameters<SyncRules>[0]): Promise<SyncResult> {
   try {
     // Read the independent inputs together. New blank tabs can navigate immediately.
-    const [windows, bindings, existing] = await Promise.all([
+    const [windows, initialBindings, existing] = await Promise.all([
       chrome.windows.getAll({ populate: true, windowTypes: ['normal'] }),
       getBindings(),
       chrome.declarativeNetRequest.getSessionRules(),
     ])
+    let bindings = initialBindings
+    if (!change) {
+      const recovery = await restorePersistedSpaces(windows)
+      hasPendingRestore = recovery.hasPending
+      if (recovery.restored) bindings = await getBindings()
+    }
     const openWindowIds = new Set<number>()
     const tabsByWindow: Record<number, number[]> = {}
 
@@ -414,6 +423,16 @@ chrome.tabs.onReplaced.addListener(() => queueSync())
 chrome.windows.onRemoved.addListener(() => queueSync())
 chrome.tabs.onUpdated.addListener((_tabId, change, tab) => {
   if (change.status === 'loading' || change.status === 'complete') onTabLoad(tab)
+  if (change.url) {
+    if (hasPendingRestore) {
+      queueSync()
+    } else if (typeof tab.windowId === 'number') {
+      void serialize(async () => {
+        const [bindings, names] = await Promise.all([getBindings(), getWindowNames()])
+        if (bindings[tab.windowId] || names[tab.windowId]) await persistOpenSpaces()
+      }).catch(() => {})
+    }
+  }
   if (change.url || change.title) broadcastStateChanged()
 })
 

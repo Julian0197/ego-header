@@ -7,11 +7,13 @@ export const STORAGE_KEYS = {
   PRESETS: 'egoheader:presets:v1',
   AGENT_POLICY: 'egoheader:agentPolicy:v1',
   UI_PREFS: 'egoheader:uiPrefs:v1',
+  PERSISTED_SPACES: 'egoheader:persistedSpaces:v1',
   SESSION_NAMES: 'egoheader:session:names:v1',
   SESSION_BINDINGS: 'egoheader:session:bindings:v1',
   SESSION_UNDOS: 'egoheader:session:undos:v1',
   SESSION_AUDIT: 'egoheader:session:audit:v1',
   SESSION_REVISIONS: 'egoheader:session:revisions:v1',
+  SESSION_RECOVERY: 'egoheader:session:recovery:v1',
 } as const
 
 export const LANE_COLORS = [
